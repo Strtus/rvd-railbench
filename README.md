@@ -24,7 +24,7 @@ The source is maintained in **RVD-RailBench** (`rvd-railbench`). The included PF
 ## What you can do
 
 - **Develop without a rig.** Run local simulations with ideal, bounded-motion, or PLC-style plant models, configurable noise and delay, and fault injection.
-- **Drive a run from Simulink.** Stream position and velocity references through the external control mode, with the runtime handling rail mapping, motion supervision, and experiment records. See [the Simulink guide](https://github.com/Strtus/rvd-railbench/blob/main/docs/external-control.md) or [the v0.7.5 example](https://github.com/Strtus/rvd-railbench/tree/v0.7.5/examples/simulink).
+- **Drive a run from Simulink.** Stream position and velocity references through the external control mode, with the runtime handling rail mapping, motion supervision, and experiment records. See [the Simulink guide](https://github.com/Strtus/rvd-railbench/blob/v0.8.0/docs/external-control.md) and [the v0.8.0 example](https://github.com/Strtus/rvd-railbench/tree/v0.8.0/examples/simulink).
 - **Operate a shared testbed.** Use an authenticated hardware node to manage device access, stream controller targets, and execute waypoint tasks.
 - **Run experiments from the terminal.** Configure rail geometry and coordinate mapping, position the platform, launch rendezvous runs, and inspect telemetry in RVDLAB. The rendezvous interface shows signed X/Y/Z components of the Hill model velocity, plus rail encoder and relative motion-capture velocities when sensor data is available.
 - **Keep an inspectable experiment record.** Save resolved settings, controller inputs, trajectories, events, model hashes, and build metadata; verify recorded controller behavior offline.
@@ -48,7 +48,7 @@ In the interface, configure a rail profile in **Rail Setup**, then choose a loca
 
 ### First experiment
 
-With a checkout or wheel built from this revision, run the built-in approach in simulation and verify the recorded controller outputs:
+Run the built-in approach in simulation and verify the recorded controller outputs:
 
 ```bash
 rvdlab demo first-experiment
@@ -60,7 +60,9 @@ Choose a new directory. The command prints the result and record path. The zero-
 rvdlab example simulink my-simulink-example
 ```
 
-Open that directory in MATLAB with Simulink and run `[out, experimentDir] = run_rvdlab_simulink_demo;`. The sample runs 17 steps and writes an experiment record. For the published v0.7.5 release, the example is included in the [Windows and Linux release archives](https://github.com/Strtus/rvd-railbench/releases/tag/v0.7.5); open `examples/simulink` after extracting the archive.
+Open that directory in MATLAB with Simulink and run `[out, experimentDir] = run_rvdlab_simulink_demo;`. The sample runs 17 steps and writes an experiment record. The [v0.8.0 Windows and Linux release archives](https://github.com/Strtus/rvd-railbench/releases/tag/v0.8.0) also include the example in `examples/simulink`.
+
+For an X or XY stage, follow the [axis-source guide](https://github.com/Strtus/rvd-railbench/blob/v0.8.0/docs/axis-sources.md). To reproduce tracking metrics from a physical run, download the [500 mm approach dataset and scoring script](https://github.com/Strtus/rvd-railbench/tree/v0.8.0/examples/measured-approach).
 
 Run `rvdlab update` to upgrade a pip-installed release in its current Python environment.
 
@@ -85,7 +87,7 @@ Figure 1. System architecture. The controller connects to a local Python bridge;
 
 Remote clients authenticate with a personal token and the node's CA certificate. One control thread owns hardware reads, writes, arming, and stopping; request handling, event logging, and motion-capture reception are handled separately.
 
-The current controller bridge uses PLC encoder positions for feedback and controls the X/Y/Z translation axes. Hardware profiles can also describe pitch, yaw, and roll. Optional VRPN poses are available to the interface independently; they do not currently feed the PFCR control loop. See [hardware integration](https://github.com/Strtus/rvd-railbench/blob/main/docs/hardware-integration.md) for the exact interfaces and current limitations.
+The controller bridge maps three translation coordinates to physical, simulated, or fixed axes. For physical Modbus axes it uses PLC encoder positions. Hardware profiles can also describe pitch, yaw, and roll. Optional VRPN poses are available to the interface independently; they do not currently feed the PFCR control loop. See [hardware integration](https://github.com/Strtus/rvd-railbench/blob/v0.8.0/docs/hardware-integration.md) for the exact interfaces.
 
 ## Motion lifecycle
 
