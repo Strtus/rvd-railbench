@@ -7,7 +7,7 @@ local rail simulation or the existing rail-node connection.
 
 ## Run the simulated example
 
-With a wheel built from this revision, run this command in the Python environment where you installed RVDLAB. Choose a new directory for your editable copy:
+Run this command in the Python environment where you installed RVDLAB v0.8.0. Choose a new directory for your editable copy:
 
 ```bash
 rvdlab example simulink my-simulink-example
@@ -28,7 +28,7 @@ Simulink model. It outputs a 3-element Hill position in metres and takes a
 6-element reference vector containing position in metres followed by signed
 velocity in metres per second.
 
-For the [v0.7.5 Windows or Linux archive](https://github.com/Strtus/rvd-railbench/releases/tag/v0.7.5), extract the complete archive and open `examples/simulink` in MATLAB. The archive includes prebuilt executables. For a source checkout, build the runtime with the [source presets](development.md#build-from-source) first. In both layouts the launcher uses that tree's modules and runtime; use a Python environment with the RVDLAB dependencies installed. The example was tested with MATLAB R2026a and Simulink.
+For the [v0.8.0 Windows or Linux archive](https://github.com/Strtus/rvd-railbench/releases/tag/v0.8.0), extract the complete archive and open `examples/simulink` in MATLAB. The archive includes prebuilt executables. For a source checkout, build the runtime with the [source presets](development.md#build-from-source) first. In both layouts the launcher uses that tree's modules and runtime; use a Python environment with the RVDLAB dependencies installed. The example was tested with MATLAB R2026a and Simulink.
 
 ## Start an external session
 
@@ -53,7 +53,7 @@ rail travel, speed and acceleration limits and the Hill mapping. The optional
 stored in the record so different Simulink models can be identified later.
 
 For hardware commissioning, see [hardware integration](hardware-integration.md)
-and [stop behavior](safety.md). The node acquires exclusive X/Y/Z control after
+and [stop behavior](safety.md). The node acquires exclusive control of the configured physical axes after
 the external client authenticates. The runtime checks travel, commanded speed and
 acceleration, tracking error, sample timestamps, and deadlines before continuing
 the run. The hardware path uses the speeds checked by the runtime for moving axes.
@@ -67,7 +67,7 @@ an installation that uses an older rail-node release.
 Send and receive LF-terminated ASCII on the same TCP connection. After the client sends HELLO, the
 runtime sends the first STATE line and paces the experiment in wall-clock time. Set the
 Simulink communication block to the period in the ready file (one second for
-this implementation). Solver steps inside the rest of the model can be faster.
+the supplied example). Solver steps inside the rest of the model can be faster.
 
 ```text
 STATE k t_acquired_s frame_id hx hy hz
