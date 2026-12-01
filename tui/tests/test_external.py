@@ -1,6 +1,7 @@
 """Run the external control gateway against a loopback-only rail-node simulator."""
 
 import csv
+import hashlib
 import json
 import socket
 import subprocess
@@ -63,14 +64,14 @@ def simulated_node(tmp_path):
 
 
 @contextmanager
-def external_process(tmp_path, connection, config_text):
+def external_process(tmp_path, connection, config_text, *options):
     config = tmp_path / "rail.ini"
     config.write_text(config_text, encoding="utf-8")
     ready = tmp_path / "ready.json"
     command = [
         sys.executable, "-m", "rvdlab", "external", "--root", str(ROOT), "--config", str(config),
         "--profiles", str(tmp_path / "profiles"), "--experiments", str(tmp_path / "experiments"),
-        "--ready-file", str(ready), "--max-steps", "4", "--node", str(connection),
+        "--ready-file", str(ready), "--max-steps", "4", "--node", str(connection), *options,
     ]
     with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
         try:
@@ -144,7 +145,12 @@ def test_node_requires_explicit_limits_and_mapping(tmp_path, config):
 @requires_runtime
 def test_external_moves_and_releases_a_simulated_node(tmp_path, simulated_node):
     connection, rail = simulated_node
-    with external_process(tmp_path, connection, LIMITS + MAPPING) as (process, ready):
+    model = tmp_path / "private-controller.py"
+    settings = tmp_path / "private-parameters.json"
+    model.write_bytes(b"controller artifact\n")
+    settings.write_bytes(b'{"gain": 1.25}\n')
+    with external_process(tmp_path, connection, LIMITS + MAPPING, "--controller-version", "1.2.3",
+                          "--controller-file", str(model), "--parameters-file", str(settings)) as (process, ready):
         endpoint = ready_endpoint(process, ready)
         assert rail.snapshot()["control"] is None
         with socket.create_connection((endpoint["host"], endpoint["port"]), timeout=10) as rejected:
@@ -174,6 +180,12 @@ def test_external_moves_and_releases_a_simulated_node(tmp_path, simulated_node):
         assert rail.snapshot()["control"] is None
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
         assert metadata["hardware"] is True
+        assert metadata["external_controller"] == {
+            "version": "1.2.3",
+            "artifact": {"sha256": hashlib.sha256(model.read_bytes()).hexdigest(), "bytes": model.stat().st_size},
+            "parameters": {"sha256": hashlib.sha256(settings.read_bytes()).hexdigest(), "bytes": settings.stat().st_size},
+        }
+        assert model.name not in json.dumps(metadata) and settings.name not in json.dumps(metadata)
         assert verify_run(directory).source == "node-bridge"
         assert read_experiment(directory).node_source == "simulated axes"
         manifest = json.loads((directory / "run_manifest.json").read_text(encoding="utf-8"))

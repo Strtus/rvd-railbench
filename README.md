@@ -179,6 +179,20 @@ For a physical platform, provide a validated hardware profile describing axis di
 
 The supplied hardware backend targets Modbus TCP devices. Equipment with different command or stop semantics may require driver changes alongside configuration. Follow the [hardware integration guide](https://github.com/Strtus/rvd-railbench/blob/main/docs/hardware-integration.md) for read-only probing, node setup, commissioning, and remote access.
 
+### Try one controller on different stage architectures
+
+In a build from this source revision, export the Python example to a new directory. Edit `controller.py` and `parameters.json` there. The same control law runs against an independent linear axis, independent XY axes, a stage that accepts XY as one coordinated move, and a CoreXY stage with coupled motor travel and speed limits.
+
+```sh
+rvdlab example python my-controller
+python my-controller/run_approach.py --layout x
+python my-controller/run_approach.py --layout xy
+python my-controller/run_approach.py --architecture coordinated
+python my-controller/run_approach.py --architecture corexy
+```
+
+These runs use local software models. The [testbed portability guide](docs/testbed-portability.md) explains what another laboratory can configure and what needs a driver and physical measurements. The [500 mm experiment](examples/measured-approach/README.md) supplies the physical reference from our rail. To compare its encoders and optical tracker on the recorded node clock, run `python examples/measured-approach/align_sensors.py --output sensor-check` from a checkout.
+
 ## Extend and contribute
 
 Controllers implement `IController`. The included PFCR adapter operates on Hill-frame state, while the runtime handles the mapping into rail coordinates. New controllers should define their state, output, timing, and configuration requirements explicitly and include tests for their integration.

@@ -48,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="rvdlab", description="Terminal interface for RVD-RailBench",
                                      epilog="Use 'rvdlab update' to upgrade a pip installation, "
                                             "'rvdlab demo DIRECTORY' to run a complete simulation, "
+                                            "'rvdlab example python DIRECTORY' to export the Python controller, "
                                             "'rvdlab example simulink DIRECTORY' to export the MATLAB example, "
                                             "'rvdlab external --help' to connect an external controller, "
                                             "or 'rvdlab verify RUN_DIR' to check saved experiment files.")

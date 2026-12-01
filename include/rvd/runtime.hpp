@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,10 @@ std::string find_model_dir(const std::string& model_id);
 
 namespace rvd {
 using pfcr::Vec3;
+struct FileFingerprint {
+  std::string sha256;
+  std::uint64_t bytes;
+};
 struct Options {
   std::string model_dir;  // empty: the configured model under policies/
   bool onnx = false, lab = false, fast = false;
@@ -35,6 +40,8 @@ struct Options {
   bool external_config = false;  // the loaded controller section requires an external peer
   int external_port = 0;         // loopback endpoint for a separate reference controller
   std::string external_name = "external-reference";
+  std::optional<std::string> external_version;
+  std::optional<FileFingerprint> external_controller_file, external_parameters_file;
   std::string experiment_dir;
   std::vector<std::string> config_files;
   std::string log = "pfcr_rail_log.csv";

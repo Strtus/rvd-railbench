@@ -13,7 +13,8 @@ from dataclasses import dataclass, fields
 from typing import Any, Callable
 
 from . import __version__
-from .backend import InterlockError
+from .backend import Backend, HoldingBackend, InterlockError, read_sample
+from .drivers import get_driver
 from .profile import Axis
 from .provenance import profile_digest, profile_snapshot
 
@@ -93,10 +94,10 @@ class _Request:
 
 
 class Node:
-    def __init__(self, backend: Any, settings: Settings | None = None,
+    def __init__(self, backend: Backend, settings: Settings | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  on_event: Callable[[str, str], None] | None = None, mocap: Any = None,
-                 remote_reset: bool = False) -> None:
+                 remote_reset: bool = False, *, profile: dict[str, Any] | None = None) -> None:
         self.backend = backend
         self.mocap = mocap
         self.remote_reset = remote_reset
@@ -104,10 +105,25 @@ class Node:
         self.clock = clock
         self.on_event = on_event
         self.axes: dict[str, Axis] = backend.axes
-        self._public_profile = (profile_snapshot(backend.profile)
-                                if backend.name in ("modbus", "simulator") and hasattr(backend, "profile") else None)
+        if profile is None:
+            profile = getattr(backend, "profile", None)
+        if profile is not None and profile.get("driver") != backend.name:
+            raise ValueError("backend name differs from the configured driver")
+        driver = get_driver(backend.name) if profile is not None else None
+        self.driver_claim = driver.evidence if driver is not None else "unknown"
+        self.driver_evidence = self.driver_claim
+        device_kind = profile.get("device_kind") if profile else None
+        if device_kind == "simulated":
+            self.driver_evidence = "simulated"
+        elif self.driver_claim == "physical" and backend.name != "modbus" and device_kind != "physical":
+            self.driver_evidence = "unknown"
+        self.command_model = driver.command_model if driver is not None else "unspecified"
+        self._public_profile = (profile_snapshot(profile, public_axes=backend.axes)
+                                if profile is not None else None)
         self._profile_sha256 = profile_digest(self._public_profile) if self._public_profile is not None else None
         self.held = frozenset(n for n, a in self.axes.items() if a.hold)
+        if self.held and not isinstance(backend, HoldingBackend):
+            raise ValueError("a backend declaring held axes must implement adopt()")
         self.instance_id = uuid.uuid4().hex
         self.lock = threading.Lock()
         self._wake = threading.Condition(self.lock)
@@ -197,6 +213,10 @@ class Node:
             "version": __version__,
             "instance_id": self.instance_id,
             "backend": self.backend.name,
+            "driver_id": self.backend.name,
+            "driver_claim": self.driver_claim,
+            "driver_evidence": self.driver_evidence,
+            "command_model": self.command_model,
             "node_profile": copy.deepcopy(self._public_profile),
             "node_profile_sha256": self._profile_sha256,
             "hardware_connected": bool(self.backend.connected),
@@ -241,6 +261,10 @@ class Node:
             "revision": self.revision,
             "backend": self.backend.name,
             "hardware_connected": bool(self.backend.connected),
+            "driver_id": self.backend.name,
+            "driver_claim": self.driver_claim,
+            "driver_evidence": self.driver_evidence,
+            "command_model": self.command_model,
             "motion_enabled": bool(self.backend.allow_motion),
             "state": state,
             "fault": self.fault,
@@ -379,13 +403,13 @@ class Node:
 
     def release(self, user: str, data: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
-            self._owned(user, data)
+            lease = self._owned(user, data)
             request = self._request_stop("released", force=False, revoke=False)
         try:
             self._await(request)
         finally:
             with self.lock:
-                if self.lease and self.lease["owner"] == user:
+                if self.lease is lease:
                     self.lease = None
                     self.revision += 1
         self._event("lease", f"{user} released control")
@@ -516,12 +540,12 @@ class Node:
         return frozenset(n for n, t in since.items() if now - t >= self.settings.drive_dropout_s)
 
     def _parkable(self) -> list[str]:
-        armed = set(getattr(self.backend, "armed", ()))
+        armed = self.backend.armed
         return sorted(n for n in self.held if n in armed and self.axes[n].park is not None)
 
     def _unsettled(self) -> bool:
         """True while any axis other than a held one is still active."""
-        return bool(self.backend.active and set(getattr(self.backend, "armed", ())) - self.held)
+        return bool(self.backend.active and self.backend.armed - self.held)
 
     def _await(self, request: _Request, timeout: float | None = None) -> Any:
         if not request.done.wait(self.settings.wait_s if timeout is None else timeout):
@@ -677,7 +701,7 @@ class Node:
 
     def _poll(self) -> None:
         try:
-            sample, error = self.backend.read(), None
+            sample, error = read_sample(self.backend, self.clock), None
         except Exception as exc:
             sample, error = None, exc
         with self.lock:
@@ -742,7 +766,7 @@ class Node:
             self._resumed = self.clock()
             self.target.clear()
             self.speed.clear()
-            self.armed = set(getattr(self.backend, "armed", ())) if self.backend.active else set()
+            self.armed = set(self.backend.armed) if self.backend.active else set()
             if error is not None:
                 message = f"STOP_UNCONFIRMED: {error}"
                 self.fault = message if not self.fault else f"{self.fault}; {message}"
@@ -824,7 +848,7 @@ class Node:
 
     def _adopt(self) -> None:
         """Held axes still enabled from an earlier run (a park that was cut short) are held again, not dropped."""
-        if not self.held or not self.backend.allow_motion or not hasattr(self.backend, "adopt"):
+        if not self.held or not self.backend.allow_motion or not isinstance(self.backend, HoldingBackend):
             return
         try:
             found = self.backend.adopt(sorted(self.held))
@@ -852,7 +876,7 @@ class Node:
             self.backend.stop(force=False, keep=keep)
         except Exception as exc:
             self._event("fault", f"STOP_UNCONFIRMED at shutdown: {exc}")
-        left = sorted(set(getattr(self.backend, "armed", ())) & keep)
+        left = sorted(self.backend.armed & keep)
         if left:
             self._event("hold", f"{' '.join(left)} stay enabled where they are")
         try:
@@ -871,7 +895,7 @@ class Node:
         self._event("park", f"parking {' '.join(names)} before shutdown (second Ctrl+C: stop and keep holding)")
         reason = None
         try:
-            sample = self.backend.read()
+            sample = read_sample(self.backend, self.clock)
         except Exception as exc:
             sample, reason = None, f"no feedback: {exc}"
         if sample is not None:
@@ -913,7 +937,7 @@ class Node:
                     last_command = now
                 time.sleep(s.poll_s)
                 try:
-                    sample = self.backend.read()
+                    sample = read_sample(self.backend, self.clock)
                 except Exception as exc:
                     reason = f"no feedback: {exc}"
         self._event("park", f"parking stopped ({reason}); {' '.join(names)} keep holding")

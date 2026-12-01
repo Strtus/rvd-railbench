@@ -16,6 +16,7 @@ from typing import Any, Callable
 from .axis_sources import AXES, LEGACY_SPEED_FLOOR, AxisSources
 from .command_log import CommandLog
 from .config import RailConfig
+from .node_evidence import SIMULATORS, check_profile, node_axis_execution
 # A run through the network and a PLC needs looser timing than a simulated one; rail_main still checks them.
 REMOTE_TIMING = {"clock_skew_s": 0.1, "communication_timeout_s": 0.8, "measurement_late_s": 0.5}
 # A pulse axis started at a crawl keeps the crawl's acceleration for the rest of the move, so commands to the
@@ -193,6 +194,10 @@ class Bridge:
         self.port = self.listener.getsockname()[1]
         self.axes: dict[str, Any] = {}
         self.node_backend = "unknown"
+        self.driver_id: str | None = None
+        self.driver_claim: str | None = None
+        self.driver_evidence = "unknown"
+        self.command_model = "unspecified"
         self.node_version: str | None = None
         self.node_profile: dict[str, Any] | None = None
         self.node_profile_sha256: str | None = None
@@ -269,43 +274,71 @@ class Bridge:
         self.node.acquire("stream", self.real, period_s=period_s, timeout_s=timeout_s)
 
     def _capture_node(self, caps: dict[str, Any]) -> None:
-        self.node_backend = caps.get("backend") if caps.get("backend") in ("modbus", "simulator") else "unknown"
+        backend = caps.get("backend")
+        self.driver_id = self.driver_claim = None
+        self.node_backend = self.driver_evidence = "unknown"
+        self.command_model = "unspecified"
+        conflict = False
+        if "driver_id" in caps:
+            try:
+                from rvd_railnode.drivers import is_driver_name
+                valid = is_driver_name(backend)
+            except ImportError:  # The TUI can use an older node client installation.
+                valid = backend in (*SIMULATORS, "modbus")
+            conflict = not valid or backend != caps["driver_id"]
+            if not conflict:
+                self.node_backend = self.driver_id = backend
+                if caps.get("driver_claim") in ("unknown", "physical", "simulated"):
+                    self.driver_claim = caps["driver_claim"]
+                if caps.get("driver_evidence") in ("unknown", "physical", "simulated"):
+                    self.driver_evidence = caps["driver_evidence"]
+        elif backend in ("modbus", "simulator"):
+            self.node_backend = backend
+            self.driver_evidence = "physical" if backend == "modbus" else "simulated"
         version = caps.get("version")
         version_format = r"\d+(?:\.\d+){1,3}(?:(?:a|b|rc|\.post|\.dev)\d+)?"
         self.node_version = version if isinstance(version, str) and re.fullmatch(version_format, version) else None
         self.node_profile = self.node_profile_sha256 = None
         self.node_profile_status = "unavailable"
         self.initial_position_m = None
+        if conflict:
+            self.node_profile_status = "invalid"
+            return
+        model = caps.get("command_model")
+        if model in ("independent-position", "coordinated-position"):
+            self.command_model = model
         snapshot, digest = caps.get("node_profile"), caps.get("node_profile_sha256")
-        if snapshot is None and digest is None:
-            return
-        try:
-            from rvd_railnode.provenance import verified_snapshot
-        except ImportError:  # Separate TUI installations can still have the older node client.
-            self.node_profile_status = "invalid"
-            return
-        if verified_snapshot(snapshot, digest, self.node_backend):
+        self.node_profile_status = check_profile(snapshot, digest, self.node_backend)
+        if self.node_profile_status == "verified":
             self.node_profile, self.node_profile_sha256 = copy.deepcopy(snapshot), digest
-            self.node_profile_status = "verified"
-        else:
-            self.node_profile_status = "invalid"
+
+    def _node_execution(self, axis: str) -> str:
+        return node_axis_execution(axis, self.node_backend, self.driver_id, self.driver_claim, self.driver_evidence,
+                                   self.node_profile_status, self.node_profile)
+
+    @property
+    def node_encoder_evidence(self) -> str:
+        """Classify the raw XYZ node channels, including encoders recorded on an unleased axis."""
+        kinds = {self._node_execution(axis) for axis in AXES if axis in self.axes}
+        return kinds.pop() if len(kinds) == 1 else "unknown"
 
     def _axis_provenance(self, axis: str) -> dict[str, str]:
         if axis in self.simulated:
             return {"execution": "simulated", "backend": "bridge-simulator", "feedback": "bridge-simulator"}
         if axis in self.fixed:
             return {"execution": "fixed", "backend": "fixed", "feedback": "constant"}
-        if self.node_profile_status != "invalid":
-            if self.node_backend == "simulator":
-                return {"execution": "simulated", "backend": "node-simulator", "feedback": "node-simulator"}
-            if self.node_backend == "modbus" and axis in self.axes:
-                return {"execution": "physical", "backend": "modbus", "feedback": "encoder"}
-        return {"execution": "unknown", "backend": "unknown", "feedback": "unknown"}
+        execution = self._node_execution(axis)
+        backend = "node-simulator" if self.node_backend == "simulator" else self.node_backend
+        feedback = {"physical": "encoder", "simulated": "node-simulator", "unknown": "unknown"}[execution]
+        return {"execution": execution, "backend": backend, "feedback": feedback}
 
     def describe(self) -> dict[str, Any]:
         sources = self.sources.describe()
         provenance = {axis: self._axis_provenance(axis) for axis in AXES}
-        return {"axis_sources": sources, "node_backend": self.node_backend, "evidence_basis": "reported_node_backend",
+        basis = "reported_node_backend" if self.driver_id is None else "reported_driver_and_site_declarations"
+        return {"axis_sources": sources, "node_backend": self.node_backend, "evidence_basis": basis,
+                "driver_id": self.driver_id, "driver_claim": self.driver_claim, "driver_evidence": self.driver_evidence,
+                "command_model": self.command_model,
                 "timing_s": self.timing.copy(), "preflight_clock_rtt_s": self.preflight_clock_rtt_s,
                 "axis_evidence": {axis: details["execution"] for axis, details in provenance.items()},
                 "simulated_axes": list(self.simulated),

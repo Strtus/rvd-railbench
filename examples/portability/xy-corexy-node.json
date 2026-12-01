@@ -1,0 +1,12 @@
+{
+  "driver": "corexy-simulator",
+  "poll_s": 0.05,
+  "axes": {
+    "x": {"minimum": 0, "maximum": 20, "start": 18, "max_speed": 0.5, "acceleration": 0.5, "tolerance": 0.001},
+    "y": {"minimum": -0.5, "maximum": 0.5, "start": 0.03, "max_speed": 0.2, "acceleration": 0.2, "tolerance": 0.001}
+  },
+  "motors": {
+    "a": {"minimum": -0.5, "maximum": 20, "max_speed": 0.4, "acceleration": 0.8},
+    "b": {"minimum": -0.5, "maximum": 20, "max_speed": 0.4, "acceleration": 0.8}
+  }
+}

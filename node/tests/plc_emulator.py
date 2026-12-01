@@ -29,6 +29,13 @@ class PlcEmulator:
         self.requests = 0
         self.tick_s = tick_s
         self.axes = {}
+        self._watched_targets: dict[int, tuple[str, int]] = {}
+        self._drop_axis: str | None = None
+        self._apply_before_drop = False
+        self.target_requests: dict[str, int] = {}
+        self.target_applications: dict[str, int] = {}
+        self.targets_at_drop: dict[str, int] | None = None
+        self.moving_at_drop: dict[str, bool] | None = None
         for name, spec in profile["axes"].items():
             begin = (start or {}).get(name, (spec["min_count"] + spec["max_count"]) // 2)
             self.axes[name] = _Axis(spec, begin)
@@ -156,6 +163,40 @@ class PlcEmulator:
 
     # Modbus TCP
 
+    def drop_target_write(self, name: str, targets: dict[str, int], *, after_apply: bool) -> None:
+        """Drop one response for this axis/value and count the exact command targets across reconnects."""
+        if name not in targets:
+            raise ValueError("the interrupted axis must have a watched target")
+        with self.lock:
+            self._watched_targets = {self.d_address(self.axes[n].spec["target_d"]): (n, value)
+                                     for n, value in targets.items()}
+            self.target_requests = dict.fromkeys(targets, 0)
+            self.target_applications = dict.fromkeys(targets, 0)
+            self.targets_at_drop = None
+            self.moving_at_drop = None
+            self._drop_axis, self._apply_before_drop = name, after_apply
+
+    def _answer_or_drop(self, pdu: bytes) -> bytes | None:
+        if self._watched_targets and len(pdu) == 10 and pdu[0] == 16:
+            address, count, size, first, second = struct.unpack(">HHBHH", pdu[1:])
+            lo, hi = (first, second) if self.low_first else (second, first)
+            watched = self._watched_targets.get(address)
+            if watched and count == 2 and size == 4 and (lo | hi << 16) == (watched[1] & 0xFFFFFFFF):
+                axis = watched[0]
+                self.target_requests[axis] += 1
+                drop = axis == self._drop_axis
+                if not drop or self._apply_before_drop:
+                    reply = self._answer(pdu)
+                    self.target_applications[axis] += 1
+                    if not drop:
+                        return reply
+                self._drop_axis = None
+                self.targets_at_drop = {n: self.get_d(a.spec["target_d"]) for n, a in self.axes.items()}
+                self.moving_at_drop = {n: a.moving and a.speed > 0 and a.position != a.target
+                                       for n, a in self.axes.items()}
+                return None
+        return self._answer(pdu)
+
     def _serve(self, sock: Any) -> None:
         while True:
             header = self._recv(sock, 7)
@@ -167,7 +208,9 @@ class PlcEmulator:
                 return
             with self.lock:
                 self.requests += 1
-                reply = self._answer(pdu)
+                reply = self._answer_or_drop(pdu)
+            if reply is None:
+                return
             sock.sendall(struct.pack(">HHHB", tid, 0, len(reply) + 1, unit) + reply)
 
     @staticmethod

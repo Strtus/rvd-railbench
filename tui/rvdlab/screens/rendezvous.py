@@ -444,8 +444,13 @@ class RendezvousScreen(Page):
         self.query_one("#comparison-status", Static).update("Comparison available after run")
         self.running = True
         self.hardware_run = self.bridge is not None
-        self.encoder_label = ("Rail encoder (node sim)" if getattr(self.bridge, "node_backend", None) == "simulator"
-                              else "Rail encoder")
+        self.encoder_label = "Rail encoder"
+        if self.hardware_run:
+            evidence = getattr(self.bridge, "node_encoder_evidence", "unknown")
+            if evidence == "simulated":
+                self.encoder_label = "Rail encoder (node sim)"
+            elif evidence != "physical":
+                self.encoder_label = "Rail encoder (unverified)"
         self.lab.set_rail_control_state("running" if self.hardware_run else "idle")
         self.stop_requested = False
         self.series = Series()

@@ -47,6 +47,7 @@ cmake.define.BUILD_TESTING = "OFF"
 wheel.packages = ["tui/rvdlab", "node/rvd_railnode"]
 wheel.install-dir = "rvdlab/runtime"
 wheel.py-api = "py3"
+sdist.include = ["examples/portability/*.py", "examples/portability/*.ini", "examples/portability/*.json", "examples/portability/README.md"]
 sdist.exclude = [".github", "docs", "golden", "tests", "tools", "tui/tests", "node/tests", "install.sh", "install.ps1", "*.zip"]
 
 [tool.scikit-build.metadata.version]
@@ -68,4 +69,7 @@ cmake.define.CMAKE_EXE_LINKER_FLAGS = "-static-libstdc++ -static-libgcc"
 build = "cp312-*"  # the wheel is py3-none-<platform>; one build per platform
 archs = ["auto64"]
 skip = "*-musllinux_*"
-test-command = "rvdlab --check && rvdlab demo wheel-demo && rvdlab example simulink wheel-simulink && rvdlab update --help && rail-node --version"
+test-command = """\
+rvdlab --check && rvdlab demo wheel-demo && rvdlab example simulink wheel-simulink && \
+rvdlab example python wheel-python && python wheel-python/run_approach.py --layout xy --output wheel-approach && \
+rvdlab update --help && rail-node --version"""

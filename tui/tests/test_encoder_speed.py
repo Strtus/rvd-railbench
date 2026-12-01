@@ -184,13 +184,16 @@ async def test_rendezvous_does_not_present_simulated_encoders_as_actual_speed(tm
         assert "Rail encoder" in text and "— (simulation)" in text
 
 
-async def test_rendezvous_shows_measured_axes_even_when_x_is_absent(tmp_path, profiles):
+@pytest.mark.parametrize(("evidence", "label"), [
+    ("simulated", "Rail encoder (node sim)"), ("unknown", "Rail encoder (unverified)"), ("physical", "Rail encoder"),
+])
+async def test_rendezvous_shows_measured_axes_even_when_x_is_absent(tmp_path, profiles, evidence, label):
     app = RvdLabApp(root=ROOT, experiments=tmp_path / "experiments", profiles=profiles)
     async with app.run_test(size=(140, 55)) as pilot:
         await app.push_screen("rendezvous")
         await pilot.pause()
         screen = app.screen
-        screen.bridge = SimpleNamespace(node_backend="simulator")
+        screen.bridge = SimpleNamespace(node_encoder_evidence=evidence)
         directory = tmp_path / "sparse-recording"
         directory.mkdir()
         screen.reset(directory)
@@ -199,9 +202,12 @@ async def test_rendezvous_shows_measured_axes_even_when_x_is_absent(tmp_path, pr
         screen.consume([{"k": "1", "status": "RUN", "frame_id": "11"}])
         text = status_text(screen)
         encoder_line = next(line for line in text.splitlines() if "Rail encoder" in line)
-        assert "node sim" in encoder_line
+        assert screen.encoder_label == label and label in encoder_line
         assert encoder_line.split()[-3:] == ["—", "-0.0060", "—"]
         assert "0.500 s" in text
         screen.consume([{"k": "2", "status": "RUN", "frame_id": "12"}])
         assert "no fresh encoders" in status_text(screen)
         screen.bridge = None
+        screen.running = False
+        screen.render_status()
+        assert label in status_text(screen)

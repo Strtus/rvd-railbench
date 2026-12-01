@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .backend import BackendError
+from .backend import BackendError, read_sample
 from .backend import create as create_backend
 from .client import NodeClient, NodeError
 from .config import NodeConfig, url_host
@@ -186,7 +186,7 @@ def probe(args: argparse.Namespace) -> int:
     report: dict[str, Any] = {"backend": backend.name}
     healthy = True
     try:
-        sample = backend.read()
+        sample = read_sample(backend)
         report.update(device=backend.status, raw=sample.raw, position=sample.positions,
                       read_s=round(sample.duration, 4), limits={n: a.describe() for n, a in backend.axes.items()})
     except BackendError as exc:
@@ -231,7 +231,7 @@ def status(args: argparse.Namespace) -> int:
         print(json.dumps({"capabilities": caps, "state": state}, indent=2))
         return 0
     print(f"rail-node {caps['version']} · {state['backend']} · "
-          f"{'hardware connected' if state['hardware_connected'] else 'hardware NOT connected'} · "
+          f"{'driver connected' if state['hardware_connected'] else 'driver NOT connected'} · "
           f"{'motion enabled' if state['motion_enabled'] else 'read-only'}")
     print(f"state     {state['state']} ({state['reason']})")
     if state["fault"]:

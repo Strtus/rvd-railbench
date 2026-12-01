@@ -10,6 +10,20 @@ The controller exchanges three rail coordinates. An axis-source file specifies h
 
 Set each source in **rail coordinates** after the Hill-to-rail mapping. Each experiment must have at least one node-controlled axis. The examples use the simulator node's advertised minimum speed. A physical axis can set a higher limit in `min_speed_m_s`. The default policy rejects nonzero speed requests below that limit.
 
+## Run an editable Python controller
+
+From the environment where RVDLAB is installed, export the matching controller and start a loopback simulator. The exported example includes its node profiles, control law, parameters and scoring script.
+
+```sh
+rvdlab example python my-controller
+python my-controller/run_approach.py --layout x
+python my-controller/run_approach.py --layout xy
+python my-controller/run_approach.py --layout xy --architecture coordinated
+python my-controller/run_approach.py --layout xy --architecture corexy
+```
+
+All four commands run the same `controller.py`. Edit its `ApproachController.__call__` or change `parameters.json` and run again. The experiment records their SHA-256 fingerprints. Each score names the layout's measured axes and reports signed terminal errors and next-tick tracking RMS from the simulated node's encoders. [Python example and scoring guide](../examples/portability/README.md)
+
 ## Try a simulated XY node
 
 From a checkout with `rvd-railbench[node]` installed, run the following commands in one terminal. Use a new directory for each node identity.

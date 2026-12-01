@@ -12,8 +12,9 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def recording(directory, *, writer="launcher", rail="bridge", controller="pfcr-dqp"):
+def recording(directory, *, writer="launcher", rail="bridge", controller="pfcr-dqp", **extra_metadata):
     metadata = {"schema_version": 1, "controller": controller, "rail": rail}
+    metadata.update(extra_metadata)
     if writer is not None:
         metadata.update(run_manifest_required=True, run_manifest_writer=writer)
         (directory / "commands.jsonl").write_text("", encoding="utf-8")  # Valid early stop before first command.
@@ -133,3 +134,47 @@ def test_missing_or_unexpected_core_files_fail(tmp_path):
     checksums.write_text("".join(line for line in original.splitlines(keepends=True) if "metadata.json" not in line))
     with pytest.raises(ValueError, match="missing metadata.json"):
         verify_run(run)
+
+
+def test_verify_external_candidates_individually_and_together(tmp_path, capsys):
+    run = tmp_path / "run"
+    run.mkdir()
+    artifact = tmp_path / "my controller.py"
+    params = tmp_path / "params.json"
+    artifact.write_bytes(b"test code")
+    params.write_bytes(b"{}")
+    identity = {"version": "v1.2", "artifact": {"sha256": sha(artifact), "bytes": 9},
+                "parameters": {"sha256": sha(params), "bytes": 2}}
+    recording(run, rail="simulator", controller="external-reference", external_controller=identity)
+    seal_run(run, source="local-simulator")
+    assert verify_run(run, parameters_file=params).coverage == "sealed"
+    assert main(["verify", str(run), "--controller-file", str(artifact), "--parameters-file", str(params)]) == 0
+    report = capsys.readouterr().out
+    assert "Controller file matches" in report and "Parameters file matches" in report
+    params.write_bytes(b"[]")
+    assert main(["verify", str(run), "--parameters-file", str(params)]) == 1
+    assert "parameters fingerprint mismatch" in capsys.readouterr().err
+    artifact.unlink()
+    assert main(["verify", str(run), "--controller-file", str(artifact)]) == 1
+
+
+@pytest.mark.parametrize("writer", [None, "launcher"])
+def test_candidate_requires_a_recorded_fingerprint(tmp_path, writer):
+    run = recording(tmp_path, writer=writer, rail="simulator", controller="external-reference")
+    if writer:
+        seal_run(run, source="local-simulator")
+    assert verify_run(run).coverage == ("sealed" if writer else "legacy-limited")
+    with pytest.raises(ValueError, match="no recorded external controller artifact fingerprint"):
+        verify_run(run, controller_file=run / "controller.csv")
+
+
+@pytest.mark.parametrize("identity", [
+    None, {}, {"version": ""}, {"version": "a\nb"}, {"path": "controller.py"},
+    {"artifact": {"sha256": "A" * 64, "bytes": 0}},
+    {"parameters": {"sha256": "0" * 64, "bytes": False}},
+    {"parameters": {"sha256": "0" * 64, "bytes": -1}},
+])
+def test_malformed_recorded_external_identity_cannot_be_sealed(tmp_path, identity):
+    run = recording(tmp_path, rail="simulator", controller="external-reference", external_controller=identity)
+    with pytest.raises(ValueError, match="invalid external"):
+        seal_run(run, source="local-simulator")

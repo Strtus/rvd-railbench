@@ -7,7 +7,10 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .drivers import DriverSpec
 
 AXES = ("x", "y", "z", "pitch", "yaw", "roll")
 LINEAR = ("x", "y", "z")
@@ -68,9 +71,14 @@ class Axis:
 
 
 def _finite(value: Any, where: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ProfileError(f"{where} must be a finite number")
-    return float(value)
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            number = math.inf
+        if math.isfinite(number):
+            return number
+    raise ProfileError(f"{where} must be a finite number")
 
 
 def _positive(value: Any, where: str) -> float:
@@ -151,6 +159,8 @@ def _modbus(profile: dict[str, Any]) -> None:
 
 
 def _simulator(profile: dict[str, Any]) -> None:
+    if "diagnostics" in profile:
+        raise ProfileError("diagnostics needs the modbus driver")
     for name, axis in profile["axes"].items():
         lo = _finite(axis.get("minimum"), f"{name}.minimum")
         hi = _finite(axis.get("maximum"), f"{name}.maximum")
@@ -204,9 +214,30 @@ def _mocap(profile: dict[str, Any]) -> None:
 
 
 def validate(profile: Any) -> dict[str, Any]:
-    profile = copy.deepcopy(_object(profile, "profile"))
-    if profile.get("driver") not in ("simulator", "modbus"):
-        raise ProfileError("driver must be simulator or modbus")
+    from .drivers import get_driver
+
+    driver = get_driver(_object(profile, "profile").get("driver"))
+    return _validate(profile, driver)
+
+
+def validate_builtin_snapshot(profile: Any) -> dict[str, Any]:
+    """Check the original public snapshot format independently of locally installed drivers."""
+    from .drivers import _builtin
+
+    name = _object(profile, "profile").get("driver")
+    if name not in ("simulator", "modbus"):
+        raise ProfileError("the original snapshot format supports only simulator and modbus")
+    return _validate(profile, _builtin(name))
+
+
+def _validate(profile: dict[str, Any], driver: DriverSpec) -> dict[str, Any]:
+    profile = copy.deepcopy(profile)
+    if "device_kind" in profile:
+        device_kind = profile["device_kind"]
+        if device_kind not in ("physical", "simulated"):
+            raise ProfileError("device_kind must be physical or simulated")
+        if device_kind == "physical" and driver.evidence != "physical":
+            raise ProfileError(f"device_kind physical requires a physical declaration from driver {driver.name!r}")
     specs = _object(profile.get("axes"), "axes")
     if not specs or set(specs) - set(AXES):
         raise ProfileError(f"axes must be a non-empty subset of {', '.join(AXES)}")
@@ -228,12 +259,15 @@ def validate(profile: Any) -> dict[str, Any]:
     for key in TIMINGS:
         if key in profile:
             _positive(profile[key], key)
-    if "diagnostics" in profile and profile["driver"] != "modbus":
-        raise ProfileError("diagnostics needs the modbus driver")
-    (_modbus if profile["driver"] == "modbus" else _simulator)(profile)
+    try:
+        driver.validate(profile)
+    except ProfileError:
+        raise
+    except Exception as exc:
+        raise ProfileError(f"invalid {driver.name} profile: {exc}") from exc
     if "mocap" in profile:
         _mocap(profile)
-    axes(profile)
+    _axes(profile, driver)
     return profile
 
 
@@ -246,17 +280,28 @@ def load(path: str | Path) -> dict[str, Any]:
 
 
 def axes(profile: dict[str, Any]) -> dict[str, Axis]:
+    from .drivers import get_driver
+
+    return _axes(profile, get_driver(profile.get("driver")))
+
+
+def _axes(profile: dict[str, Any], driver: DriverSpec) -> dict[str, Axis]:
     result = {}
     for name in AXES:
         spec = profile["axes"].get(name)
         if spec is None:
             continue
-        if profile["driver"] == "modbus":
-            scale = float(spec["scale"])
-            ends = sorted(((spec["min_count"] - spec["zero"]) * scale, (spec["max_count"] - spec["zero"]) * scale))
-            lo, hi, resolution = ends[0], ends[1], abs(scale)
-        else:
-            lo, hi, resolution = float(spec["minimum"]), float(spec["maximum"]), float(spec.get("resolution", 1e-6))
+        try:
+            lo, hi, resolution = driver.bounds(spec)
+            lo = _finite(lo, f"{name}.minimum")
+            hi = _finite(hi, f"{name}.maximum")
+            resolution = _positive(resolution, f"{name}.resolution")
+            if lo >= hi:
+                raise ProfileError(f"{name}: minimum must be below maximum")
+        except ProfileError:
+            raise
+        except Exception as exc:
+            raise ProfileError(f"invalid bounds for {driver.name} axis {name}: {exc}") from exc
         park = park_speed = None
         if "park" in spec:
             park = float(spec["park"])

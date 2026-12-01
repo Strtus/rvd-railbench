@@ -1,7 +1,10 @@
+#include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 
 #include "rvd/runtime.hpp"
@@ -13,32 +16,36 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+// clang-format off: shellapi declarations require the Windows types first.
 #include <windows.h>
+#include <shellapi.h>
+// clang-format on
 #endif
 
 namespace rvd {
 namespace {
-std::string external_cli_name(std::string name) {
+std::string external_cli_text(char** argv, int index) {
 #ifdef _WIN32
-  // A narrow Windows main() receives arguments in the system code page. Metadata is UTF-8.
-  if (!name.empty()) {
-    const auto fail = [] { return std::invalid_argument("cannot encode the external name as UTF-8"); };
-    const auto bytes = static_cast<int>(name.size());
-    const int length = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, name.data(), bytes, nullptr, 0);
-    if (length <= 0) throw fail();
-    std::wstring wide(static_cast<std::size_t>(length), L'\0');
-    if (MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, name.data(), bytes, wide.data(), length) != length)
-      throw fail();
-    const int utf8_length =
-        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), length, nullptr, 0, nullptr, nullptr);
-    if (utf8_length <= 0) throw fail();
-    name.resize(static_cast<std::size_t>(utf8_length));
-    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), length, name.data(), utf8_length,
-                            nullptr, nullptr) != utf8_length)
-      throw fail();
-  }
+  // The narrow CRT argv may already have replaced characters outside the system code page.
+  (void)argv;
+  int count = 0;
+  std::unique_ptr<wchar_t*, decltype(&LocalFree)> wide(CommandLineToArgvW(GetCommandLineW(), &count),
+                                                       LocalFree);
+  if (!wide || index >= count) throw std::invalid_argument("cannot read external text from the command line");
+  return std::filesystem::path(wide.get()[index]).u8string();
+#else
+  return argv[index];
 #endif
-  return name;
+}
+FileFingerprint parse_fingerprint(const std::string& value) {
+  if (value.size() < 66 || value[64] != ':' || value.find_first_not_of("0123456789abcdef") != 64)
+    throw std::invalid_argument("expected a lowercase SHA-256 digest followed by :BYTE_COUNT");
+  FileFingerprint fingerprint{value.substr(0, 64), 0};
+  const char* end = value.data() + value.size();
+  const auto size = std::from_chars(value.data() + 65, end, fingerprint.bytes);
+  if (size.ec != std::errc{} || size.ptr != end)
+    throw std::invalid_argument("invalid fingerprint byte count");
+  return fingerprint;
 }
 }  // namespace
 std::string find_model_dir(const std::string& model_id) {
@@ -107,8 +114,23 @@ Options parse_options(int argc, char** argv) {
       opt.external_port = integer(i);
       if (opt.external_port <= 0) throw std::invalid_argument("external port must be 1..65535");
     } else if (a == "--external-name") {
-      opt.external_name = external_cli_name(next(i));
+      next(i);
+      opt.external_name = external_cli_text(argv, i);
       external_name_requested = true;
+    } else if (a == "--external-version") {
+      next(i);
+      auto version = external_cli_text(argv, i);
+      if (version.empty() || version.size() > 80)
+        throw std::invalid_argument("--external-version must be 1..80 UTF-8 bytes");
+      const auto characters = std::filesystem::u8path(version).u32string();
+      if (std::any_of(characters.begin(), characters.end(),
+                      [](char32_t c) { return c < 32 || (c >= 127 && c <= 159); }))
+        throw std::invalid_argument("--external-version must not contain control characters");
+      opt.external_version = version;
+    } else if (a == "--external-controller-fingerprint") {
+      opt.external_controller_file = parse_fingerprint(next(i));
+    } else if (a == "--external-parameters-fingerprint") {
+      opt.external_parameters_file = parse_fingerprint(next(i));
     } else if (a == "--sim-repeat-pose-at")
       opt.sim_repeat_pose_at = integer(i);
     else if (a == "--model-dir")
@@ -142,7 +164,9 @@ Options parse_options(int argc, char** argv) {
           "  [--command-mode arrive|lead] [--max-steps N] [--model-dir DIR] [--log FILE]\n"
           "  [--experiment-dir NEW_DIR] [--noise M] [--start X Y Z] [--sim-latency S] [--sim-freeze-at K]\n"
           "  [--sim-repeat-pose-at K] [--sim-fail-read-at K] [--sim-fail-send-at K] [--seed UINT32]\n"
-          "  [--sim-trace FILE] [--bridge PORT] [--external-port PORT [--external-name NAME]]");
+          "  [--sim-trace FILE] [--bridge PORT] [--external-port PORT [--external-name NAME]\n"
+          "    [--external-version VERSION] [--external-controller-fingerprint SHA256:BYTES]\n"
+          "    [--external-parameters-fingerprint SHA256:BYTES]]");
       throw std::invalid_argument("help");
     } else
       throw std::invalid_argument("unknown argument: " + a);
@@ -153,6 +177,8 @@ Options parse_options(int argc, char** argv) {
     if (!opt.model_dir.empty()) throw std::invalid_argument("--model-dir applies only to PFCR mode");
   } else {
     if (external_name_requested) throw std::invalid_argument("--external-name requires --external-port");
+    if (opt.external_version || opt.external_controller_file || opt.external_parameters_file)
+      throw std::invalid_argument("external controller provenance requires --external-port");
     const std::string legacy = "model/" + opt.rail.model_id;
     if (opt.model_dir.empty() || (opt.model_dir == legacy && !std::filesystem::exists(legacy)))
       opt.model_dir = find_model_dir(opt.rail.model_id);
