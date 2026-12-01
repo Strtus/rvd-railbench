@@ -50,6 +50,7 @@ def test_demo_uses_packaged_simulator_and_verifies_the_record(tmp_path, monkeypa
     record = Path("my first run")
     assert str(record.resolve()) in output
     assert "DOCKED / CONTACT" in output
+    assert "Record: sealed" in output
     assert "replayed" in output and "maximum output error 0" in output
     metadata = json.loads((record / "metadata.json").read_text())
     assert metadata["hardware"] is False and metadata["clock"] == "virtual-monotonic"

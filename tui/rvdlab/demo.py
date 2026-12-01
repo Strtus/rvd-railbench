@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .config import DEFAULT_FILES, MODEL_ID
 from .experiments import read_experiment
+from .run_manifest import verify_run
 from .project import ProjectError, find_build, find_root
 
 
@@ -41,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Simulation: {record.outcome} / {record.reason} ({record.steps} controller steps)")
         print(f"Experiment: {directory}")
 
+        integrity = verify_run(directory)
+        print(f"Record: {integrity.coverage} ({integrity.file_count} files checked)")
         replay = subprocess.run([build.rail_replay, directory, model], cwd=root, capture_output=True,
                                 text=True, errors="replace")
         if replay.returncode:
@@ -48,6 +51,6 @@ def main(argv: list[str] | None = None) -> int:
             return replay.returncode
         print(f"Verified: {replay.stdout.strip()}")
         return 0
-    except (ProjectError, OSError) as error:
+    except (ProjectError, OSError, ValueError) as error:
         print(f"rvdlab demo: {error}", file=sys.stderr)
         return 2
