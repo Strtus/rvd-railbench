@@ -50,7 +50,7 @@ To run the pair locally for ten minutes per stream:
 python -I tools/soak/run_pair.py --duration-s 600 --period-s 0.2 --output soak-report
 ```
 
-The pair writes each stream's records under `soak-report/a/` and `soak-report/b/`, and writes the comparison to `soak-report/pair-summary.json`.
+The pair writes each stream's records under `soak-report/a/` and `soak-report/b/`, and writes the comparison to `soak-report/pair-summary.json`. A passing pair confirms every scheduled setpoint on both streams, observes HTTP connection reuse on each node and overlaps at least 90% of the requested duration on the host's monotonic clock.
 
 Each summary includes the stream's absolute monotonic start and end and their difference in seconds. For two runs on the same host, the intersection of those intervals measures actual overlap. `attempted_cycles` counts started slots. `setpoints_attempted` counts calls to the client after fresh feedback has been obtained. A call can fail before reaching the server. A failed CSV row includes its `error_stage`; a failure at `fresh_state` made no setpoint call in that slot.
 
