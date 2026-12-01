@@ -88,11 +88,10 @@ class MotionScreen(Page):
         if stamp != self.synced_with:
             self.synced_with = stamp
             self.show_hill(p.profile.simulation.start_hill_m)
-        if p.build.simulation_only is False:
-            notice = "Hardware build detected. This page does not command motion."
-        else:
-            notice = "No motion controller driver in this build (RVD_SIMULATION_ONLY=ON). Motion commands are disabled."
-        source = f"rail profile {p.rail_profile}" if p.rail_profile else "the example configuration"
+        notice = ("Motion commands use the connected rail node and its available axes." if self.node_path
+                  else "Frame conversion is available. Connect a rail node to issue motion commands.")
+        source = (f"rail profile {p.rail_profile}" if p.rail_profile else
+                  "the selected configuration" if p.explicit_configs else "the example configuration")
         notice += f"\nLimits and mapping below come from {source}; change them in [6] Rail Setup."
         self.query_one("#motion-notice", Static).update(Text(notice, style=DIM))
         self.query_one("#motion-tables", Static).update(Group(
@@ -130,6 +129,8 @@ class MotionScreen(Page):
         if not event.input.has_focus:  # programmatic update of the other row
             return
         side = (event.input.id or "").split("-")[0]
+        if side not in ("hill", "rail"):
+            return
         vec = self.read(side)
         if vec is None:
             self.check(None)
@@ -170,6 +171,9 @@ class MotionScreen(Page):
 
     def show_node(self, state: dict[str, Any] | None, error: str | None) -> None:
         view = self.query_one("#node-view", Static)
+        available = self.movable_axes() if state is not None else ()
+        for axis in AXES:
+            self.query_one(f"#by-{axis}", Input).disabled = axis not in available
         if state is None or self.capabilities is None:
             view.update(Text(f"{self.node_path}: {error}", style="bold"))
         else:
@@ -177,6 +181,10 @@ class MotionScreen(Page):
 
     def say(self, message: str) -> None:
         self.query_one("#node-message", Static).update(Text(message, style=DIM))
+
+    def movable_axes(self) -> tuple[str, ...]:
+        axes = (self.capabilities or {}).get("axes", {})
+        return tuple(a for a in AXES if a in axes and axes[a]["motion"])
 
     def speed(self) -> float | None:
         try:
@@ -186,18 +194,25 @@ class MotionScreen(Page):
         return value if value > 0 else None
 
     def request_move(self, goal: dict[str, float], what: str) -> None:
-        if self.node is None or self.state is None:
+        if self.node is None or self.state is None or self.capabilities is None:
             self.notify("The rail node is not connected", severity="warning")
             return
         speed = self.speed()
         if speed is None:
             self.notify("Enter a positive speed", severity="warning")
             return
-        here = [self.state["position"].get(a) for a in AXES]
-        rail = tuple(goal.get(a, h if h is not None else 0.0) for a, h in zip(AXES, here))
-        violations = envelope_violations(self.project.profile.rail, rail)  # type: ignore[arg-type]
-        if violations:
-            self.notify("outside the rail envelope: " + "; ".join(violations), severity="error")
+        if not goal or any(a not in self.movable_axes() for a in goal):
+            self.notify("Select a movable node axis", severity="warning")
+            return
+        rail = self.project.profile.rail
+        positions = self.state["position"] | goal
+        outside = [a for i, a in enumerate(AXES) if a in positions
+                   and (positions[a] is None or not rail.minimum_m[i] <= positions[a] <= rail.maximum_m[i])]
+        if outside:
+            self.notify(f"outside the rail envelope or missing feedback: {', '.join(outside)}", severity="error")
+            return
+        if any(self.state["position"].get(a) is None for a in goal):
+            self.notify("No position feedback for the selected axis", severity="error")
             return
         lines = [f"{a}: {self.state['position'].get(a):.6f} -> {v:.6f} m" for a, v in goal.items()]
         text = (f"{what} at {speed:g} m/s on the real rail.\n" + "\n".join(lines)
@@ -211,7 +226,7 @@ class MotionScreen(Page):
             self.notify("The rail node is not connected", severity="warning")
             return
         goal = {}
-        for axis in AXES:
+        for axis in self.movable_axes():
             text = self.query_one(f"#by-{axis}", Input).value.strip()
             if text:
                 try:
@@ -220,7 +235,11 @@ class MotionScreen(Page):
                     self.notify(f"{axis}: not a number", severity="warning")
                     return
                 if delta:
-                    goal[axis] = self.state["position"][axis] + delta
+                    position = self.state["position"].get(axis)
+                    if position is None:
+                        self.notify(f"No position feedback for {axis}", severity="error")
+                        return
+                    goal[axis] = position + delta
         if not goal:
             self.notify("Enter an offset for at least one axis", severity="warning")
             return
@@ -232,7 +251,8 @@ class MotionScreen(Page):
         if rail is None:
             self.notify("Rail position is incomplete", severity="warning")
             return
-        self.request_move(dict(zip(AXES, rail)), "Move to the Rail [m] position")
+        movable = self.movable_axes()
+        self.request_move({a: v for a, v in zip(AXES, rail) if a in movable}, "Move to the Rail [m] position")
 
     @work(thread=True, exclusive=True, group="node-move")
     def run_move(self, goal: dict[str, float], speed: float) -> None:

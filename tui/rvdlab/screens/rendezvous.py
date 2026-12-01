@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any
 
 from rich.table import Table
 from rich.text import Text
@@ -16,12 +16,13 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Footer, Input, RichLog, Select, Sparkline, Static
 
+from ..axis_sources import AXES, AxisSources, load_axis_sources
 from ..config import Vec3, envelope_violations, hill_to_rail, rail_to_hill, simulation_override
 from ..comparison import Comparison, coordinates
 from ..experiments import new_experiment_dir, read_experiment, recorded_policy_directory, simulation_command
 from ..plot import FILTERED, HIGHLIGHT, NOMINAL, RAW, TRACE, PlotView, Trace, VelocitySparkline
 from ..project import ProjectError
-from ..remote import AXES, Bridge, connect, move, physical_axes, remote_override
+from ..remote import Bridge, connect, move, remote_override
 from ..telemetry import CsvTail, EncoderSpeed, MocapSpeed, Series, format_velocity, norm3, num, vec3
 from .base import DIM, Page
 from .node_view import ConfirmModal
@@ -31,6 +32,12 @@ NUMBER = r"[-+0-9.eE]*"
 
 def _range(values: list[float]) -> str:
     return f"{min(values):.3g} … {max(values):.3g}" if values else ""
+
+
+def _axis_summary(sources: AxisSources) -> str:
+    return " · ".join(f"{' '.join(axes)} {label}" for label, axes in
+                      (("node-controlled", sources.physical), ("simulated", sources.simulated),
+                       ("fixed", sources.fixed)) if axes)
 
 
 class RendezvousScreen(Page):
@@ -45,9 +52,7 @@ class RendezvousScreen(Page):
             with Vertical(id="run-side"):
                 with Horizontal(classes="form-row"):
                     yield Static("rail", classes="form-key mid")
-                    node = [("rail node", "node"), ("rail node, z simulated", "node-xy")]
-                    targets = [("simulator", "sim")] + (node if self.lab.node_path else [])
-                    yield Select(targets, id="target", allow_blank=False, compact=True)
+                    yield Select([("simulator", "sim")], id="target", allow_blank=False, compact=True)
                 yield Static("START  ·  HILL FRAME [m]", classes="form-title")
                 with Horizontal(classes="form-row"):
                     for axis in "xyz":
@@ -117,6 +122,7 @@ class RendezvousScreen(Page):
         self.process: asyncio.subprocess.Process | None = None
         self.running = False
         self.hardware_run = False
+        self.encoder_label = "Rail encoder"
         self.stop_requested = False
         self.series = Series()
         self.encoder_speed = EncoderSpeed()
@@ -134,8 +140,8 @@ class RendezvousScreen(Page):
         self.query_one("#run-status", Static).tooltip = (
             "Velocity rows show signed X / Y / Z components in m/s.\n"
             "Hill model: controller velocity in the Hill frame.\n"
-            "Rail encoder: encoder displacement / sample interval, in physical rail axes.\n"
-            "Uses the physical encoders even when a controller axis is simulated.\n"
+            "Rail encoder: raw node encoder displacement / sample interval, in rail coordinates.\n"
+            "The node simulator supplies simulated readings. Missing encoder channels show a dash.\n"
             "Mocap raw rel.: velocity of Target - Chaser in the original mocap axes, not the rail axes.\n"
             "Uses camera source-time differences and no Hill scaling.\n"
             "Both trackers must be valid and synchronized; this is relative motion, not closing speed.\n"
@@ -146,7 +152,20 @@ class RendezvousScreen(Page):
     def apply_defaults(self) -> None:
         """Form defaults from the active configuration; re-applied when the rail profile changes."""
         p = self.project
-        self.defaults_from = (p.rail_profile, tuple(p.profile.files))
+        self.defaults_from = (p.rail_profile, tuple(p.profile.files), p.axis_sources_path)
+        selector = self.query_one("#target", Select)
+        previous = selector.value
+        options = [("simulator", "sim")]
+        if self.lab.node_path:
+            options.append(("rail node", "node"))
+            try:
+                if self.axis_sources(legacy=False).path is None:
+                    options.append(("rail node, z simulated", "node-xy"))
+            except ValueError:
+                pass  # The node page shows the configuration error and refuses to run.
+        selector.set_options(options)
+        if previous in {value for _, value in options}:
+            selector.value = previous
         sim = p.profile.simulation
         self.set_start(sim.start_hill_m)
         self.query_one("#mode", Select).value = sim.mode
@@ -156,19 +175,20 @@ class RendezvousScreen(Page):
 
     def on_screen_resume(self) -> None:
         p = self.project
-        if not self.running and self.defaults_from != (p.rail_profile, tuple(p.profile.files)):
+        if not self.running and self.defaults_from != (p.rail_profile, tuple(p.profile.files), p.axis_sources_path):
             self.apply_defaults()
         if self.lab.start_override is not None:
             self.set_start(self.lab.start_override)
             self.lab.start_override = None
-        if p.build.rail_main is None:
-            context = "rail_main is not built: cmake --preset release && cmake --build --preset release"
-        elif self.on_node():
+        if self.on_node():
             controller = f"{p.profile.controller.type} {p.profile.controller.backend}"
-            sim = self.simulated_axes()
-            rail = f"REAL RAIL x y, {' '.join(sim)} simulated" if sim else "REAL RAIL"
-            context = (f"{rail} through the rail node · {controller} · starts where the rail is · "
-                       f"results in {p.relative(p.experiments_dir)}")
+            try:
+                context = (f"Rail node · {_axis_summary(self.axis_sources())} · {controller} · "
+                           f"results in {p.relative(p.experiments_dir)}")
+            except ValueError as error:
+                context = f"Axis configuration error: {error}"
+        elif p.build.rail_main is None:
+            context = "rail_main is not built: cmake --preset release && cmake --build --preset release"
         else:
             source = (f"rail profile {p.rail_profile}" if p.rail_profile
                       else " + ".join(f.name for f in p.profile.files) or "built-in defaults")
@@ -206,8 +226,9 @@ class RendezvousScreen(Page):
     def on_node(self) -> bool:
         return self.query_one("#target", Select).value in ("node", "node-xy")
 
-    def simulated_axes(self) -> tuple[str, ...]:
-        return ("z",) if self.query_one("#target", Select).value == "node-xy" else ()
+    def axis_sources(self, *, legacy: bool = True) -> AxisSources:
+        simulated = ("z",) if legacy and self.query_one("#target", Select).value == "node-xy" else ()
+        return load_axis_sources(self.project.profile.files, simulated=simulated, explicit=self.project.axis_sources_path)
 
     @on(Select.Changed, "#target")
     def target_changed(self) -> None:
@@ -302,44 +323,57 @@ class RendezvousScreen(Page):
 
     # runs on the rail node
 
-    def node_state(self) -> tuple[Any, dict[str, Any]]:
-        node = connect(self.lab.node_path)  # type: ignore[arg-type]
-        return node, node.state()
-
     def start_on_node(self) -> None:
         if self.project.build.rail_main is None:
             self.fail("rail_main is not built")
             return
         steps = self.query_one("#max-steps", Input).value.strip()
-        self.prepare_node_run(int(steps) if steps else -1, self.simulated_axes())
+        try:
+            sources = self.axis_sources()
+        except ValueError as error:
+            self.fail(str(error))
+            return
+        self.prepare_node_run(int(steps) if steps else -1, sources)
 
     @work(thread=True, exclusive=True, group="node-run")
-    def prepare_node_run(self, steps: int, simulated: tuple[str, ...] = ()) -> None:
+    def prepare_node_run(self, steps: int, sources: AxisSources) -> None:
         try:
-            _, state = self.node_state()
+            state = connect(self.lab.node_path).state(fresh=True)  # type: ignore[arg-type]
+            positions = state["position"]
+            initial = sources.initial_positions(positions)
+            if any(not math.isfinite(positions.get(a, math.nan)) for a in sources.physical):
+                raise ValueError("missing position for a required node axis")
+            here = tuple(positions[a] if a in sources.physical else initial[a] for a in AXES)
+            rail = self.project.profile.rail
+            violations = envelope_violations(rail, here)
+            if violations:
+                raise ValueError("start maps outside the rail envelope: " + "; ".join(violations))
+            hill = rail_to_hill(rail, here)
         except Exception as error:
             self.app.call_from_thread(self.fail, f"rail node: {error}")
             return
-        here = tuple(state["position"][a] for a in AXES)
-        hill = rail_to_hill(self.project.profile.rail, here)  # type: ignore[arg-type]
-        text = ("PFCR will drive the REAL RAIL from where it stands now.\n"
+        text = (f"PFCR will take control of node axes {' '.join(sources.physical)}.\n"
+                f"{_axis_summary(sources)}\n"
                 f"rail  {here[0]:.4f}  {here[1]:.4f}  {here[2]:.4f} m\n"
                 f"Hill  {hill[0]:.3f}  {hill[1]:.3f}  {hill[2]:.3f} m\n"
-                f"steps {steps if steps >= 0 else 'until docked or stopped'}\n"
-                + (f"simulated {' '.join(simulated)}: that rail axis stays where it is\n" if simulated else "")
-                + "\n"
+                f"steps {steps if steps >= 0 else 'until docked or stopped'}\n\n"
                 "Watch the rail and keep the emergency stop within reach. F6 or F9 stops it.")
         self.app.call_from_thread(self.app.push_screen, ConfirmModal("Run on the rail", text, "Run"),
-                                  lambda ok: self.arm_node(steps, simulated) if ok else None)
+                                  lambda ok: self.arm_node(steps, sources, initial) if ok else None)
 
     @work(thread=True, exclusive=True, group="node-run")
-    def arm_node(self, steps: int, simulated: tuple[str, ...] = ()) -> None:
+    def arm_node(self, steps: int, sources: AxisSources, initial: dict[str, float]) -> None:
+        bridge = None
         try:
             bridge = Bridge(connect(self.lab.node_path),  # type: ignore[arg-type]
-                            log=lambda m: self.app.call_from_thread(self.log_line, m), simulated=simulated,
+                            log=lambda m: self.app.call_from_thread(self.log_line, m), sources=sources,
+                            initial_positions=initial, rail_config=self.project.profile.rail,
+                            timing=self.project.profile.node_timing,
                             on_fault=lambda: self.app.call_from_thread(self.mark_control_fault))
-            bridge.acquire()
+            bridge.acquire(period_s=self.project.profile.rail.period_s)
         except Exception as error:
+            if bridge is not None:
+                bridge.close()
             self.app.call_from_thread(self.fail, f"cannot take control of the rail: {error}")
             return
         bridge.start()
@@ -350,7 +384,7 @@ class RendezvousScreen(Page):
         directory = new_experiment_dir(p.experiments_dir)
         handle, name = tempfile.mkstemp(prefix="rvdlab-", suffix=".ini")
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(remote_override(steps))
+            stream.write(remote_override(steps, bridge.timing))
         override = Path(name)
         args = simulation_command(p, override, directory) + ["--bridge", str(bridge.port)]
         bridge.record(directory / "sensors.csv")
@@ -361,8 +395,13 @@ class RendezvousScreen(Page):
 
     @on(Button.Pressed, "#to-start")
     def to_start(self) -> None:
+        if self.project.config_error:
+            self.fail(f"configuration error: {self.project.config_error}")
+            return
         try:
             start = tuple(float(self.query_one(f"#start-{a}", Input).value) for a in "xyz")
+            if not all(math.isfinite(v) for v in start):
+                raise ValueError
         except ValueError:
             self.fail("start position needs three numbers")
             return
@@ -372,9 +411,14 @@ class RendezvousScreen(Page):
         if violations:
             self.fail("start maps outside the rail envelope: " + "; ".join(violations))
             return
-        real = physical_axes(self.simulated_axes())
-        targets = {a: value for a, value in zip(AXES, goal) if a in real}
-        speed = {a: 0.5 * v for a, v in zip(AXES, rail.velocity_m_s) if a in real}
+        try:
+            sources = self.axis_sources()
+            sources.validate_fixed(dict(zip(AXES, goal)), dict.fromkeys(AXES, 0.0))
+        except ValueError as error:
+            self.fail(str(error))
+            return
+        targets = {a: value for a, value in zip(AXES, goal) if a in sources.physical}
+        speed = {a: 0.5 * v for a, v in zip(AXES, rail.velocity_m_s) if a in sources.physical}
         coordinates = ", ".join(f"{a}={v:.4f} m" for a, v in targets.items())
         text = (f"Move the real rail axes to {coordinates} at half their speed limits.\n\n"
                 "Watch the rail and keep the emergency stop within reach. F9 stops it.")
@@ -400,6 +444,8 @@ class RendezvousScreen(Page):
         self.query_one("#comparison-status", Static).update("Comparison available after run")
         self.running = True
         self.hardware_run = self.bridge is not None
+        self.encoder_label = ("Rail encoder (node sim)" if getattr(self.bridge, "node_backend", None) == "simulator"
+                              else "Rail encoder")
         self.lab.set_rail_control_state("running" if self.hardware_run else "idle")
         self.stop_requested = False
         self.series = Series()
@@ -631,15 +677,16 @@ class RendezvousScreen(Page):
             rows.append(("Velocity [m/s]", " ".join(f"{axis:>7}" for axis in "XYZ")))
             rows.append(("Hill model", format_velocity(v) if v is not None else "— (unavailable)"))
             speed = self.encoder_speed
+            encoder_fresh = not self.running or num(row, "frame_id") == speed.frame_id
             if not self.hardware_run:
                 actual = "— (simulation)"
-            elif speed.components is None:
+            elif speed.per_axis is None:
                 actual = f"— ({speed.reason})"
-            elif self.running and num(row, "frame_id") != speed.frame_id:
+            elif not encoder_fresh:
                 actual = "— (no fresh encoders)"
             else:
-                actual = format_velocity(speed.components)
-            rows.append(("Rail encoder", actual))
+                actual = format_velocity(speed.per_axis)
+            rows.append((self.encoder_label, actual))
             mocap = self.mocap_speed
             if not self.hardware_run:
                 observed = "— (simulation)"
@@ -650,7 +697,7 @@ class RendezvousScreen(Page):
             else:
                 observed = format_velocity(mocap.components)
             rows.append(("Mocap raw rel.", observed))
-            if self.hardware_run and speed.interval_s is not None and not actual.startswith("—"):
+            if self.hardware_run and encoder_fresh and speed.interval_s is not None:
                 rows.append(("Encoder interval", f"{speed.interval_s:.3f} s"))
             if self.hardware_run and mocap.interval_s is not None and not observed.startswith("—"):
                 rows.append(("Mocap interval", f"{mocap.interval_s:.3f} s"))

@@ -102,8 +102,9 @@ configurable. A seed reproduces noise within the same standard-library
 implementation; recorded-input replay avoids regenerating it.
 
 For hardware, select **rail node** in Autonomous Rendezvous. RVDLAB starts the
-bridge, acquires control and uses real time. It overrides `clock_skew_s` to
-0.1, `communication_timeout_s` to 0.8 and `measurement_late_s` to 0.5. A run starts
+bridge, acquires control and uses real time. The legacy bridge uses `clock_skew_s`
+0.1, `communication_timeout_s` 0.8 and `measurement_late_s` 0.5.
+[Explicit axis layouts](axis-sources.md) honor values declared in the selected INIs. A run starts
 at the measured position; **To start** moves the rail to the configured start
 first. **rail node, z simulated** moves X/Y and simulates Z in the bridge.
 The node speed floor and feedback path are described in

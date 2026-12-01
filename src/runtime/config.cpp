@@ -183,9 +183,8 @@ const pfcr::ModelSpec& model_of(const RailConfig& c) {
   require(model != nullptr, "incompatible policy artifact");
   return *model;
 }
-void validate(const RailConfig& c) {
-  model_of(c);
-  require(c.period_s == pfcr::params::kDt, "PFCR artifact requires exactly 1 s control period");
+void validate_rail(const RailConfig& c) {
+  require(std::isfinite(c.period_s) && c.period_s > 0, "control period must be finite and positive");
   std::set<int> axes;
   for (int i = 0; i < 3; ++i) {
     require(c.rail_axis[i] >= 0 && c.rail_axis[i] < 3 && axes.insert(c.rail_axis[i]).second,
@@ -201,22 +200,33 @@ void validate(const RailConfig& c) {
     require(std::isfinite(c.rail_vmax[i]) && c.rail_vmax[i] > 0 && std::isfinite(c.rail_amax[i]) &&
                 c.rail_amax[i] > 0,
             "invalid motion constraints");
-    require(c.thruster.scale[i] == 0.85, "actuator scale is fixed by the compatibility profile");
   }
-  require(c.thruster.tau == 2.0 && c.thruster.deadzone == 0.025 && c.tracking_tol_hill_m == 1.0,
-          "actuator and PFCR tracking profile are immutable");
   for (double v :
        {c.max_measurement_age_s, c.max_measurement_late_s, c.max_clock_skew_s, c.max_sample_jitter_s,
         c.communication_timeout_s, c.max_track_err_rail_m, c.max_sensor_disagreement_m, c.ood_warn_z})
     require(std::isfinite(v) && v > 0, "runtime thresholds must be finite and positive");
   require(std::isfinite(c.lead_s) && c.lead_s > 0 && c.lead_s <= 5, "lead_s must be in (0, 5] s");
-  // A gain above 1/period overshoots the reference within one period.
-  require(std::isfinite(c.tracking_gain_per_s) && c.tracking_gain_per_s >= 0 &&
-              c.tracking_gain_per_s * c.period_s <= 1,
-          "tracking_gain_per_s must be in [0, 1/period_s]");
+  require(std::isfinite(c.tracking_gain_per_s) && c.tracking_gain_per_s >= 0,
+          "tracking_gain_per_s must be finite and nonnegative");
+}
+void validate(const RailConfig& c) {
+  validate_rail(c);
+  model_of(c);
+  require(c.period_s == pfcr::params::kDt, "PFCR artifact requires exactly 1 s control period");
+  // PFCR's lead controller must not correct more than the full error in one tick.
+  require(c.tracking_gain_per_s * c.period_s <= 1, "tracking_gain_per_s must be in [0, 1/period_s]");
+  for (double scale : c.thruster.scale)
+    require(scale == 0.85, "actuator scale is fixed by the compatibility profile");
+  require(c.thruster.tau == 2.0 && c.thruster.deadzone == 0.025 && c.tracking_tol_hill_m == 1.0,
+          "actuator and PFCR tracking profile are immutable");
 }
 void validate(const Options& o) {
-  validate(o.rail);
+  require(!o.external_config || o.external_port > 0,
+          "external-reference configuration requires --external-port");
+  if (o.external_port > 0)
+    validate_rail(o.rail);
+  else
+    validate(o.rail);
   require(!o.lab,
           "physical hardware unavailable: drivers, feedback and independent interlocks are unverified");
 #ifndef PFCR_WITH_ONNXRUNTIME
@@ -232,8 +242,6 @@ void validate(const Options& o) {
   require(o.bridge_port >= 0 && o.bridge_port <= 65535, "bridge port must be 0..65535");
   require(o.bridge_port == 0 || !o.fast, "a bridged rail runs in real time; drop --fast");
   require(o.external_port >= 0 && o.external_port <= 65535, "external port must be 0..65535");
-  require(!o.external_config || o.external_port > 0,
-          "external-reference configuration requires --external-port");
   if (o.external_port > 0) {
     require(o.external_port != o.bridge_port, "external and rail bridge ports must differ");
     require(!o.fast && !o.open_loop && !o.onnx && o.rail.command_mode == CommandMode::Arrive,
@@ -246,8 +254,9 @@ void validate(const Options& o) {
   }
   for (double a : o.plc_accel)
     require(std::isfinite(a) && a > 0, "PLC acceleration must be finite and positive");
-  require(std::isfinite(o.plc_delay) && o.plc_delay >= 0 && o.plc_delay < o.rail.period_s,
-          "PLC delay must be in [0, period_s)");
+  require(std::isfinite(o.plc_delay) && o.plc_delay >= 0, "PLC delay must be finite and nonnegative");
+  if (o.external_port == 0 || (o.bridge_port == 0 && o.plc))
+    require(o.plc_delay < o.rail.period_s, "PLC delay must be in [0, period_s)");
   const auto start = FrameMap{o.rail}.hill_to_rail(o.start_hill);
   for (int i = 0; i < 3; ++i) {
     require(std::isfinite(o.start_hill[i]) && std::isfinite(o.sim_bias[i]), "nonfinite simulation input");

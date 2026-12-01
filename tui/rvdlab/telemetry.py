@@ -34,8 +34,18 @@ def vec3(row: dict[str, str], a: str, b: str, c: str) -> Vec3 | None:
     return None if any(v is None for v in values) else values  # type: ignore[return-value]
 
 
-def format_velocity(velocity: Vec3) -> str:
-    return " ".join(f"{v:+7.4f}" for v in velocity)
+AxisValues = tuple[float | None, float | None, float | None]
+
+
+def format_velocity(velocity: AxisValues) -> str:
+    return " ".join(f"{v:+7.4f}" if v is not None else "—".rjust(7) for v in velocity)
+
+
+def _encoder_difference(current: float | None, previous: float | None, interval: float) -> float | None:
+    if current is None or previous is None:
+        return None
+    velocity = (current - previous) / interval
+    return velocity if math.isfinite(velocity) else None
 
 
 @dataclass
@@ -43,24 +53,33 @@ class EncoderSpeed:
     """Rail speed over the latest two encoder samples, using the node's own clock."""
 
     value: float | None = None
-    components: Vec3 | None = None
+    per_axis: AxisValues | None = None
     interval_s: float | None = None
     frame_id: float | None = None
     reason: str = "waiting for encoders"
-    _previous: tuple[float, float, Vec3] | None = field(default=None, repr=False)
+    _previous: tuple[float, float, AxisValues] | None = field(default=None, repr=False)
+
+    @property
+    def components(self) -> Vec3 | None:
+        """Complete velocity vector for consumers that require three measured axes."""
+        if self.per_axis is not None:
+            x, y, z = self.per_axis
+            if x is not None and y is not None and z is not None:
+                return x, y, z
+        return None
 
     def extend(self, rows: list[dict[str, str]]) -> None:
         for row in rows:
             self.value = self.interval_s = None
-            self.components = None
+            self.per_axis = None
             previous, self._previous = self._previous, None
             stamp, frame = num(row, "t_encoder"), num(row, "frame_id")
             self.frame_id = frame
-            position = tuple(num(row, f"enc_{a}") for a in "xyz")
-            if stamp is None or frame is None or frame < 0 or any(v is None for v in position):
+            position = (num(row, "enc_x"), num(row, "enc_y"), num(row, "enc_z"))
+            if stamp is None or frame is None or frame < 0 or all(v is None for v in position):
                 self.reason = "invalid encoder sample"
                 continue
-            self._previous = (stamp, frame, position)  # type: ignore[assignment]
+            self._previous = (stamp, frame, position)
             if previous is None:
                 self.reason = "need 2 samples"
                 continue
@@ -74,14 +93,14 @@ class EncoderSpeed:
                 # Consecutive polls can share a timestamp on the node's clock.
                 self.reason = "need newer encoder time"
                 continue
-            components = tuple((p - q) / dt for p, q in zip(position, previous[2]))  # type: ignore[operator]
-            speed = math.hypot(*components)
-            if not math.isfinite(speed):
-                self._previous = None
-                self.reason = "invalid encoder speed"
+            vx, vy, vz = (_encoder_difference(p, q, dt) for p, q in zip(position, previous[2]))
+            if vx is None and vy is None and vz is None:
+                self.reason = "no valid encoder pair"
                 continue
-            self.value, self.interval_s, self.reason = speed, dt, ""
-            self.components = components  # type: ignore[assignment]
+            self.per_axis, self.interval_s, self.reason = (vx, vy, vz), dt, ""
+            if vx is not None and vy is not None and vz is not None:
+                speed = math.hypot(vx, vy, vz)
+                self.value = speed if math.isfinite(speed) else None
 
 
 @dataclass

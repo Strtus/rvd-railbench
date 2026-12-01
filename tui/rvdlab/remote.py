@@ -11,16 +11,15 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-AXES = ("x", "y", "z")
+from .axis_sources import AXES, LEGACY_SPEED_FLOOR, AxisSources
+from .command_log import CommandLog
+from .config import RailConfig
 # A run through the network and a PLC needs looser timing than a simulated one; rail_main still checks them.
 REMOTE_TIMING = {"clock_skew_s": 0.1, "communication_timeout_s": 0.8, "measurement_late_s": 0.5}
 # A pulse axis started at a crawl keeps the crawl's acceleration for the rest of the move, so commands to the
 # rail never carry less than this fraction of the axis speed limit.
-SPEED_FLOOR = 0.1
-
-
-def physical_axes(simulated: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(axis for axis in AXES if axis not in simulated)
+SPEED_FLOOR = LEGACY_SPEED_FLOOR
+BRIDGE_CLOCK_MARGIN_S = 0.016
 
 
 class SimAxis:
@@ -61,9 +60,9 @@ def connect(path: Path) -> Any:
     return NodeClient.from_connection(path)
 
 
-def remote_override(max_steps: int) -> str:
+def remote_override(max_steps: int, timing: dict[str, float] | None = None) -> str:
     """Last --config file of a run on the node."""
-    rail = "".join(f"{key} = {value}\n" for key, value in REMOTE_TIMING.items())
+    rail = "".join(f"{key} = {value}\n" for key, value in (REMOTE_TIMING if timing is None else timing).items())
     return f"[rail]\n{rail}[simulation]\nfast = false\nmax_steps = {max_steps}\n"
 
 
@@ -142,7 +141,7 @@ class SensorLog:
     def write(self, state: dict[str, Any]) -> None:
         encoders = state["sensors"]["encoders"]
         poses = (state["sensors"].get("mocap") or {}).get("trackers", {})
-        row = [encoders["seq"], state["server_time"], encoders["sample_time"], *(encoders["values"][a] for a in AXES)]
+        row = [encoders["seq"], state["server_time"], encoders["sample_time"], *(encoders["values"].get(a) for a in AXES)]
         for name in self.trackers:
             pose = poses.get(name) or {}
             if "position_raw" not in pose:
@@ -160,18 +159,30 @@ class SensorLog:
 
 
 class Bridge:
-    """Holds a stream lease on x, y, z and answers rail_main's READ / SEND / HOLD lines (see bridge.hpp).
+    """Present three experiment coordinates to rail_main and lease only axes driven through the node."""
 
-    Axes named in simulated stay where they are on the rail; the bridge integrates them itself instead.
-    With record(), each READ also logs the unmodified encoders and any mocap poses."""
+    external = False
 
     def __init__(self, node: Any, log: Callable[[str], None] = lambda _: None, simulated: tuple[str, ...] = (),
-                 on_fault: Callable[[], None] = lambda: None) -> None:
+                 on_fault: Callable[[], None] = lambda: None, *, sources: AxisSources | None = None,
+                 initial_positions: dict[str, float] | None = None, rail_config: RailConfig | None = None,
+                 timing: dict[str, float] | None = None) -> None:
         self.node = node
         self.log = log
         self.on_fault = on_fault
-        self.simulated = tuple(a for a in AXES if a in simulated)
-        self.real = physical_axes(self.simulated)
+        self.sources = sources if sources is not None else AxisSources.legacy(simulated)
+        self.simulated, self.fixed, self.real = self.sources.simulated, self.sources.fixed, self.sources.physical
+        self.initial_positions = None if initial_positions is None else dict(initial_positions)
+        self.fixed_positions: dict[str, float] = {}
+        self.rail_config = rail_config
+        self.timing = dict(REMOTE_TIMING)
+        if self.sources.path is not None and timing:
+            self.timing.update(timing)
+        self.preflight_clock_rtt_s: float | None = None
+        self.node_backend = "unknown"
+        self.period_s = 1.0
+        self.last_velocity: dict[str, float] = {}
+        self.latest_state: dict[str, Any] = {}
         self.sim: dict[str, SimAxis] = {}
         self.simulated_start: dict[str, float] = {}
         self.floor: dict[str, float] = {}
@@ -183,11 +194,13 @@ class Bridge:
         self.trackers: list[str] = []
         self.sensor_path: Path | None = None
         self.sensor_log: SensorLog | None = None
+        self.command_path: Path | None = None
+        self.command_log: CommandLog | None = None
         self._sensor_lock = threading.RLock()
         self._released = threading.Lock()
         self._thread = threading.Thread(target=self._serve, name="rvdlab-bridge", daemon=True)
 
-    def acquire(self, period_s: float = 1.0, timeout_s: float = 1.5) -> None:
+    def acquire(self, period_s: float = 1.0, timeout_s: float | None = None) -> None:
         caps = self.node.capabilities()
         if not caps["motion_enabled"]:
             raise RemoteError("the node is read-only; restart it with --allow-motion")
@@ -195,17 +208,63 @@ class Bridge:
         if frozen:
             raise RemoteError(f"the node does not move {', '.join(frozen)}")
         self.axes = caps["axes"]
+        self.node_backend = caps.get("backend") or "unknown"
         self.trackers = list((caps.get("mocap") or {}).get("trackers", []))
-        self.floor = {a: max(SPEED_FLOOR * self.axes[a]["max_speed"], self.axes[a]["min_speed"]) for a in self.real}
-        if self.simulated:
-            here, now = self.node.state(fresh=True)["position"], time.monotonic()
-            self.simulated_start = {a: float(here[a]) for a in self.simulated}
-            self.sim = {a: SimAxis(value, now) for a, value in self.simulated_start.items()}
+        self.floor = self.sources.speed_floors(self.axes, external=self.external)
+        supported_period = caps.get("period_s")
+        maximum_timeout = caps.get("max_timeout_s", math.inf)
+        if supported_period is not None and not supported_period[0] <= period_s <= supported_period[1]:
+            raise RemoteError(f"control period {period_s:g} s is outside the node range {supported_period}")
+        poll = caps.get("poll_s")
+        if (self.external and period_s <= BRIDGE_CLOCK_MARGIN_S) or (poll is not None and poll > period_s):
+            raise RemoteError(f"control period {period_s:g} s is too short for bridge timing or node polling")
+        if timeout_s is None:
+            timeout_s = min(maximum_timeout, 1.5 * period_s)
+        if not math.isfinite(period_s) or not math.isfinite(timeout_s) or not 0 < period_s < timeout_s <= maximum_timeout:
+            raise RemoteError("the node needs a positive period below the watchdog timeout and within its limits")
+        if self.sources.path is not None:
+            began = time.monotonic()
+            self.node.clock()
+            self.preflight_clock_rtt_s = time.monotonic() - began
+            uncertainty = BRIDGE_CLOCK_MARGIN_S + self.preflight_clock_rtt_s / 2
+            if uncertainty > self.timing["clock_skew_s"] or (self.external and uncertainty >= period_s):
+                raise RemoteError(f"bridge clock uncertainty {uncertainty:g} s exceeds the configured timing budget")
+            if self.preflight_clock_rtt_s > self.timing["communication_timeout_s"]:
+                raise RemoteError("node clock round-trip exceeds the configured communication timeout")
+        if self.rail_config or (self.initial_positions is None and self.simulated):
+            self.latest_state = self.node.state(fresh=True)
+            here = self.latest_state["position"]
+        else:
+            here = {}
+        initial = (self.sources.initial_positions(here) if self.initial_positions is None
+                   else dict(self.initial_positions))
+        if set(initial) != set(self.simulated + self.fixed) or not all(math.isfinite(v) for v in initial.values()):
+            raise RemoteError("the frozen start must contain a finite value for each nonphysical axis")
+        if self.rail_config is not None:
+            rail = self.rail_config
+            for i, a in enumerate(AXES):
+                start = here[a] if a in self.real else initial[a]
+                if not rail.minimum_m[i] <= start <= rail.maximum_m[i]:
+                    raise RemoteError(f"start of {a} is outside the configured rail envelope")
+                if a in self.real and self.floor[a] > rail.velocity_m_s[i]:
+                    raise RemoteError(f"speed floor for {a} exceeds the configured rail speed limit")
+        self.simulated_start = {a: initial[a] for a in self.simulated}
+        self.fixed_positions = {a: initial[a] for a in self.fixed}
+        self.sources.validate_fixed(self.fixed_positions, dict.fromkeys(self.fixed, 0.0))
+        now = time.monotonic()
+        self.sim = {a: SimAxis(value, now) for a, value in self.simulated_start.items()}
+        self.period_s = period_s
+        self.last_velocity = dict.fromkeys(self.real, 0.0)
         self.node.acquire("stream", self.real, period_s=period_s, timeout_s=timeout_s)
 
     def describe(self) -> dict[str, Any]:
-        return {"simulated_axes": list(self.simulated),
-                "simulated_start": self.simulated_start.copy(),
+        backend_evidence = {"simulator": "simulated", "modbus": "physical"}.get(self.node_backend, "unknown")
+        sources = self.sources.describe()
+        return {"axis_sources": sources, "node_backend": self.node_backend, "evidence_basis": "reported_node_backend",
+                "timing_s": self.timing.copy(), "preflight_clock_rtt_s": self.preflight_clock_rtt_s,
+                "axis_evidence": {a: backend_evidence if a in self.real else sources[a]["source"] for a in AXES},
+                "simulated_axes": list(self.simulated),
+                "simulated_start": dict(self.simulated_start),
                 "simulated_model": "commanded speed, stops at the target" if self.sim else None,
                 "speed_floor_m_s": self.floor}
 
@@ -214,6 +273,7 @@ class Bridge:
         with self._sensor_lock:
             if not self.stop_event.is_set():
                 self.sensor_path = path
+                self.command_path = path.with_name("bridge_commands.csv")
 
     def start(self) -> None:
         self._thread.start()
@@ -250,19 +310,39 @@ class Bridge:
                 self.sensor_log.write(state)
             except Exception as exc:  # logging must never stop a run
                 error = f"sensor log stopped: {exc}"
-                self._close_log()
+                self.sensor_path = None
+                if self.sensor_log is not None:
+                    try:
+                        self.sensor_log.close()
+                    except OSError:
+                        pass
+                    self.sensor_log = None
         if error is not None:
             self.log(error)
 
     def _close_log(self) -> None:
         with self._sensor_lock:
-            self.sensor_path = None
-            log, self.sensor_log = self.sensor_log, None
-            if log is not None:
-                try:
-                    log.close()
-                except OSError:
-                    pass
+            self.sensor_path = self.command_path = None
+            for log in (self.sensor_log, self.command_log):
+                if log is not None:
+                    try:
+                        log.close()
+                    except OSError:
+                        pass
+            self.sensor_log = self.command_log = None
+
+    def _record_command(self, step: int, status: str, detail: str, values: list[float],
+                        targets: dict[str, float], speeds: dict[str, float], ack: dict[str, Any]) -> None:
+        with self._sensor_lock:
+            if self.command_path is None:
+                return
+            try:
+                if self.command_log is None:
+                    self.command_log = CommandLog(self.command_path)
+                self.command_log.write(step, status, detail, values, targets, speeds, ack)
+            except (OSError, ValueError) as exc:
+                self.command_path = None
+                self.log(f"command log stopped: {exc}")
 
     def _release(self) -> None:
         with self._released:
@@ -298,7 +378,7 @@ class Bridge:
             if words == ["READ"]:
                 return self._read()
             if len(words) == 8 and words[0] == "SEND":
-                return self._send([float(w) for w in words[2:]])
+                return self._send(int(words[1]), [float(w) for w in words[2:]])
             if words == ["HOLD"]:
                 self._release()
                 return "OK"
@@ -316,6 +396,7 @@ class Bridge:
         if not encoders["ok"] or encoders["sample_time"] is None:
             self.on_fault()
             return f"ERR encoders: {encoders['error']}"
+        self.latest_state = state
         self._record(state)
         stop = self.stop_event.is_set() or state["control"] is None or bool(state["fault"])
         if state["fault"] or (stop and not self.stop_event.is_set()):
@@ -324,18 +405,76 @@ class Bridge:
             self.log(f"the node ended control: {state['fault'] or state['reason']}")
         age = state["server_time"] - encoders["sample_time"] + rtt / 2
         now = time.monotonic()
-        here = {a: self.sim[a].at(now) if a in self.sim else state["position"][a] for a in AXES}
+        here = {a: state["position"][a] for a in self.real}
+        here.update(self.fixed_positions)
+        here.update({a: axis.at(now) for a, axis in self.sim.items()})
         position = " ".join(f"{here[a]:.9f}" for a in AXES)
         # The node clock may tick in 15.6 ms steps (Windows, Python < 3.13).
-        return f"POS {position} {position} {age:.6f} {rtt / 2 + 0.016:.6f} {encoders['seq']} {int(stop)}"
+        uncertainty = rtt / 2 + BRIDGE_CLOCK_MARGIN_S
+        return f"POS {position} {position} {age:.6f} {uncertainty:.6f} {encoders['seq']} {int(stop)}"
 
-    def _send(self, values: list[float]) -> str:
-        if self.stop_event.is_set():
-            return "ACK 1"
-        target, velocity = dict(zip(AXES, values[:3])), dict(zip(AXES, values[3:]))
-        now = time.monotonic()
-        for a, axis in self.sim.items():
-            axis.command(target[a], abs(velocity[a]), now)
-        speed = {a: max(abs(velocity[a]), self.floor[a]) for a in self.real}
-        self.node.setpoint({a: target[a] for a in self.real}, speed)
-        return f"ACK {int(self.stop_event.is_set())}"
+    def _dispatch_parameters(self, targets: dict[str, float], velocity: dict[str, float],
+                             remaining: float | None) -> tuple[dict[str, float], dict[str, float]]:
+        speeds = {a: abs(velocity[a]) for a in self.real}
+        for a, speed in speeds.items():
+            floor = self.floor[a]
+            if speed >= floor:
+                continue
+            if self.sources.path is None and not self.external:
+                speeds[a] = floor
+                continue
+            if speed == 0:
+                position = self.latest_state.get("position", {}).get(a)
+                if position is not None:
+                    previous = self.latest_state.get("target", {}).get(a, position)
+                    if max(abs(targets[a] - position), abs(previous - position)) <= self.axes[a]["resolution"] / 4:
+                        speeds[a] = self.axes[a]["min_speed"]
+                        continue
+                raise RemoteError(f"{a} cannot use zero speed before reaching its target")
+            raise RemoteError(f"{a} speed is below the configured minimum of {floor:g} m/s")
+        return speeds, {}
+
+    def _send(self, step: int, values: list[float], remaining: float | None = None) -> str:
+        status, detail = "rejected", ""
+        sent_target: dict[str, float] = {}
+        sent_speed: dict[str, float] = {}
+        ack: dict[str, Any] = {}
+        try:
+            if self.stop_event.is_set() or self.node.lease is None:
+                status = "stopped"
+                return "ACK 1"
+            if not all(math.isfinite(v) for v in values):
+                raise RemoteError("the bridge needs a finite setpoint")
+            target, velocity = dict(zip(AXES, values[:3])), dict(zip(AXES, values[3:]))
+            self.sources.validate_fixed(target, velocity)
+            speeds, timing = self._dispatch_parameters(target, velocity, remaining)
+            signed = {}
+            for i, a in enumerate(AXES):
+                if a not in speeds:
+                    continue
+                if speeds[a] > self.axes[a]["max_speed"]:
+                    raise RemoteError(f"{a} dispatched speed exceeds the node speed limit")
+                if self.rail_config and speeds[a] > self.rail_config.velocity_m_s[i]:
+                    raise RemoteError(f"{a} dispatched speed exceeds the configured rail speed limit")
+                if self.rail_config:
+                    delta = target[a] - self.latest_state["position"][a]
+                    signed[a] = (0.0 if abs(delta) <= self.axes[a]["resolution"] / 4
+                                 else math.copysign(speeds[a], delta))
+                    maximum_change = self.rail_config.acceleration_m_s2[i] * self.period_s
+                    if abs(signed[a] - self.last_velocity[a]) > maximum_change + 1e-12:
+                        raise RemoteError(f"{a} dispatched speed change exceeds the configured rail acceleration limit")
+            sent_target, sent_speed = {a: target[a] for a in self.real}, speeds
+            status = "unconfirmed"
+            ack = self.node.setpoint(sent_target, sent_speed, **timing) or {}
+            status = "acknowledged"
+            self.last_velocity.update(signed)
+            now = time.monotonic()
+            for a, axis in self.sim.items():
+                axis.command(target[a], abs(velocity[a]), now)
+            return f"ACK {int(self.stop_event.is_set())}"
+        except Exception as error:
+            detail = str(error)
+            self._release()
+            raise
+        finally:
+            self._record_command(step, status, detail, values, sent_target, sent_speed, ack)
