@@ -1,0 +1,251 @@
+{
+  "schema_version": 1,
+  "experiment": "Interrupted 500 mm ground approach",
+  "date": "2026-11-21",
+  "time_basis": "Optical node receipt time interpolated at native encoder node sample time within each segment.",
+  "residual": "Optical rigid-body-origin displacement minus calibrated encoder-predicted displacement in rail XYZ.",
+  "clock_difference": "Elapsed node receipt minus elapsed camera source since first retained moving-body frame. Absolute camera-to-node offset and one-way latency were not measured.",
+  "clock_anchor": {
+    "segment": "first",
+    "node_elapsed_s": -2.537689550081268,
+    "camera_source_elapsed_s": 0.0
+  },
+  "calibration": "Frozen world-to-fixed rotation, local encoder map, then physical rail basis from data/manifest.json.",
+  "moving_optical_body": "Target",
+  "motion_axes": [
+    "x",
+    "y"
+  ],
+  "reported_translation_axes": [
+    "x",
+    "y",
+    "z"
+  ],
+  "max_optical_snapshot_age_s": 0.2,
+  "max_optical_bracket_gap_s": 0.2,
+  "baseline": {
+    "segment": "first",
+    "optical_frames": 54,
+    "encoder_samples": 9,
+    "optical_world_m": [
+      -5.559963677300347,
+      -1.2925209915726272,
+      0.9333153087474683
+    ],
+    "encoder_node_m": [
+      0.0,
+      -3.816e-05,
+      -2.8e-05
+    ]
+  },
+  "segments": [
+    {
+      "id": "first",
+      "encoder_input_quality": {
+        "rows": 143,
+        "accepted": 143,
+        "rejected": 0,
+        "invalid": 0,
+        "flagged_invalid": 0,
+        "stale": 0,
+        "negative_age": 0,
+        "missing": 0,
+        "nonfinite": 0,
+        "malformed": 0,
+        "duplicate_seq": 0,
+        "duplicate_time": 0,
+        "duplicate_source_time": 0,
+        "repeated_snapshot": 0,
+        "backward_seq": 0,
+        "backward_time": 0,
+        "backward_source_time": 0,
+        "large_gaps": 0,
+        "node_gaps": 0,
+        "source_gaps": 0,
+        "blocks": 1
+      },
+      "optical_input_quality": {
+        "rows": 1059,
+        "accepted": 1059,
+        "rejected": 0,
+        "invalid": 0,
+        "flagged_invalid": 0,
+        "stale": 0,
+        "negative_age": 0,
+        "missing": 0,
+        "nonfinite": 0,
+        "malformed": 0,
+        "duplicate_seq": 0,
+        "duplicate_time": 0,
+        "duplicate_source_time": 0,
+        "repeated_snapshot": 0,
+        "backward_seq": 0,
+        "backward_time": 0,
+        "backward_source_time": 0,
+        "large_gaps": 0,
+        "node_gaps": 0,
+        "source_gaps": 0,
+        "blocks": 1
+      },
+      "motion_encoder_samples": 129,
+      "paired": 129,
+      "excluded": {
+        "outside_optical_support": 0,
+        "optical_gap_or_invalid_barrier": 0
+      },
+      "optical_motion_frames": 970,
+      "optical_snapshot_age_ms": {
+        "min": 0.06949994713068008,
+        "median": 3.9573999820277095,
+        "p95": 8.00469495006837,
+        "max": 9.931999957188964
+      },
+      "elapsed_node_minus_elapsed_camera_ms": {
+        "min": -1.7001463565975428,
+        "median": -0.7954200264066458,
+        "p95": -0.11261972249485556,
+        "max": 3.101070295087993
+      },
+      "optical_bracket_width_ms": {
+        "min": 7.359299925155938,
+        "median": 41.81150009389967,
+        "p95": 58.878399967215955,
+        "max": 66.9379000319168
+      },
+      "residual": {
+        "count": 129,
+        "rms_3d_mm": 0.7304807774652344,
+        "p95_3d_mm": 1.4535530490226727,
+        "max_3d_mm": 1.8771109303871558,
+        "mean_xyz_mm": [
+          -0.042078937566630954,
+          -0.05972356834017648,
+          -0.02703881873753361
+        ],
+        "rms_xyz_mm": [
+          0.722329830871535,
+          0.0953999686207227,
+          0.05235100444574109
+        ]
+      },
+      "same_time_reference_rms_mm": {
+        "optical": 1.237801578907847,
+        "encoder": 1.5653889922804867
+      }
+    },
+    {
+      "id": "continuation",
+      "encoder_input_quality": {
+        "rows": 346,
+        "accepted": 346,
+        "rejected": 0,
+        "invalid": 0,
+        "flagged_invalid": 0,
+        "stale": 0,
+        "negative_age": 0,
+        "missing": 0,
+        "nonfinite": 0,
+        "malformed": 0,
+        "duplicate_seq": 0,
+        "duplicate_time": 0,
+        "duplicate_source_time": 0,
+        "repeated_snapshot": 0,
+        "backward_seq": 0,
+        "backward_time": 0,
+        "backward_source_time": 0,
+        "large_gaps": 0,
+        "node_gaps": 0,
+        "source_gaps": 0,
+        "blocks": 1
+      },
+      "optical_input_quality": {
+        "rows": 2483,
+        "accepted": 2483,
+        "rejected": 0,
+        "invalid": 0,
+        "flagged_invalid": 0,
+        "stale": 0,
+        "negative_age": 0,
+        "missing": 0,
+        "nonfinite": 0,
+        "malformed": 0,
+        "duplicate_seq": 0,
+        "duplicate_time": 0,
+        "duplicate_source_time": 0,
+        "repeated_snapshot": 0,
+        "backward_seq": 0,
+        "backward_time": 0,
+        "backward_source_time": 0,
+        "large_gaps": 0,
+        "node_gaps": 0,
+        "source_gaps": 0,
+        "blocks": 1
+      },
+      "motion_encoder_samples": 319,
+      "paired": 319,
+      "excluded": {
+        "outside_optical_support": 0,
+        "optical_gap_or_invalid_barrier": 0
+      },
+      "optical_motion_frames": 2278,
+      "optical_snapshot_age_ms": {
+        "min": 0.08749996777623892,
+        "median": 3.9498499827459455,
+        "p95": 8.089519914938137,
+        "max": 10.11650008149445
+      },
+      "elapsed_node_minus_elapsed_camera_ms": {
+        "min": -13.230679789558053,
+        "median": -11.283506290055811,
+        "p95": -9.61411785101518,
+        "max": -8.408158202655613
+      },
+      "optical_bracket_width_ms": {
+        "min": 7.834699936211109,
+        "median": 41.91270004957914,
+        "p95": 59.05173004139215,
+        "max": 67.00590008404106
+      },
+      "residual": {
+        "count": 319,
+        "rms_3d_mm": 8.535233427539579,
+        "p95_3d_mm": 14.566324033426799,
+        "max_3d_mm": 14.601541812433805,
+        "mean_xyz_mm": [
+          7.167904559898926,
+          -0.24280020256632107,
+          -0.6698353298133403
+        ],
+        "rms_xyz_mm": [
+          8.491298541840715,
+          0.28476780577755206,
+          0.816679883868464
+        ]
+      },
+      "same_time_reference_rms_mm": {
+        "optical": 129.84506793444893,
+        "encoder": 134.37567734072303
+      }
+    }
+  ],
+  "combined_residual": {
+    "count": 448,
+    "rms_3d_mm": 7.212967545165811,
+    "p95_3d_mm": 14.556340016567217,
+    "max_3d_mm": 14.601541812433805,
+    "mean_xyz_mm": [
+      5.091815561744782,
+      -0.19008393958602496,
+      -0.48474437015088695
+    ],
+    "rms_xyz_mm": [
+      7.175711331590805,
+      0.24568881482369795,
+      0.6897134909258757
+    ]
+  },
+  "same_time_reference_rms_mm": {
+    "optical": 109.56952334108443,
+    "encoder": 113.39369762240966
+  }
+}
