@@ -185,6 +185,7 @@ class Bridge:
         self.period_s = 1.0
         self.last_velocity: dict[str, float] = {}
         self.latest_state: dict[str, Any] = {}
+        self.node_stop: dict[str, Any] | None = None
         self.sim: dict[str, SimAxis] = {}
         self.simulated_start: dict[str, float] = {}
         self.floor: dict[str, float] = {}
@@ -350,7 +351,7 @@ class Bridge:
                 "node_profile_status": self.node_profile_status, "initial_position_m": copy.copy(self.initial_position_m),
                 "sensor_recording": {"rows_written": self.sensor_rows, "write_error": self.sensor_error},
                 "command_recording": {"rows_written": self.command_rows, "write_error": self.command_error},
-                "axis_provenance": provenance}
+                "axis_provenance": provenance, **({"node_stop": self.node_stop} if self.node_stop else {})}
 
     def record(self, path: Path) -> None:
         """Opens the sensor log on the first READ, when rail_main has created the experiment directory."""
@@ -484,6 +485,8 @@ class Bridge:
         rtt = time.monotonic() - begin
         state = self.node.state(fresh=True)
         encoders = state["sensors"]["encoders"]
+        if self.node_stop is None and (state["control"] is None or state["fault"]):
+            self.node_stop = {"reason": state["reason"], "fault": state["fault"], "frame_id": encoders["seq"]}
         if not encoders["ok"] or encoders["sample_time"] is None:
             self.on_fault()
             return f"ERR encoders: {encoders['error']}"

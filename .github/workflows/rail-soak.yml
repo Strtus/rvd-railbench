@@ -2,6 +2,14 @@ name: Rail node endurance test
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: Runner and stream count
+        type: choice
+        required: true
+        default: linux-single
+        options:
+          - linux-single
+          - windows-pair
       duration_s:
         description: Wall-clock duration in seconds
         type: number
@@ -11,16 +19,21 @@ permissions:
   contents: read
 jobs:
   modbus:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.mode == 'windows-pair' && 'windows-2022' || 'ubuntu-24.04' }}
+    env:
+      DURATION_S: ${{ inputs.duration_s }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Stream over loopback HTTP and Modbus TCP
-        env:
-          DURATION_S: ${{ inputs.duration_s }}
+        if: inputs.mode == 'linux-single'
         run: python -I tools/soak/run_stream.py --duration-s "$DURATION_S" --period-s 0.2 --output soak-report
+      - name: Stream two loopback rigs on the same Windows runner
+        if: inputs.mode == 'windows-pair'
+        shell: pwsh
+        run: python -I tools/soak/run_pair.py --duration-s "$env:DURATION_S" --period-s 0.2 --output soak-report
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -39,3 +39,19 @@ The Modbus fault trial interrupts a multi-axis command before or after applying 
 The HTTP fault trials use the node's in-memory motion simulator and a real loopback HTTP server. The server witnesses application while the client receives an uncertain acknowledgment. The client abandons the stream and attempts lease release. If release is lost as well, the node's stream watchdog stops the command. Stop behavior follows each axis's configured hold policy.
 
 Both tiers measure software behavior on one host. The TCP emulator models a register protocol and a simplified plant; the in-memory simulator isolates the client and node protocol. Real network latency, PLC scan timing, simultaneous axis response, mechanical braking and motion accuracy require a separate test on the deployed rig.
+
+### Comparing overlapping streams
+
+In GitHub Actions, select **Rail node endurance test** and **Run workflow**. The default `linux-single` mode runs one stream on Ubuntu. Select `windows-pair` to run two independent loopback rigs concurrently on the same Windows runner. The duration input applies to each stream. Both modes archive the full `soak-report/` directory on success or failure under the `modbus-endurance-report` artifact.
+
+To run the pair locally for ten minutes per stream:
+
+```sh
+python -I tools/soak/run_pair.py --duration-s 600 --period-s 0.2 --output soak-report
+```
+
+The pair writes each stream's records under `soak-report/a/` and `soak-report/b/`, and writes the comparison to `soak-report/pair-summary.json`. A passing pair confirms every scheduled setpoint on both streams, observes HTTP connection reuse on each node and overlaps at least 90% of the requested duration on the host's monotonic clock.
+
+Each summary includes the stream's absolute monotonic start and end and their difference in seconds. For two runs on the same host, the intersection of those intervals measures actual overlap. `attempted_cycles` counts started slots. `setpoints_attempted` counts calls to the client after fresh feedback has been obtained. A call can fail before reaching the server. A failed CSV row includes its `error_stage`; a failure at `fresh_state` made no setpoint call in that slot.
+
+`http_server` covers the entire trial, including startup, heartbeats and release. It records TCP sockets accepted, successfully parsed request lines and headers (also counted by method and route), and requests following the first parsed request on the same socket. A parsed request can still be rejected or lose its response. `peak_active_handlers` includes connection handlers waiting for another request. These counters persist in failure summaries when the server has been created. The separate `modbus_tcp_requests` field counts Modbus protocol requests handled by the PLC emulator.

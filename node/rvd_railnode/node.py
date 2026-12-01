@@ -299,7 +299,10 @@ class Node:
     def _owned(self, user: str, data: dict[str, Any], mode: str | None = None) -> dict[str, Any]:
         self._expire()
         lease = self.lease
-        if lease is None or lease["owner"] != user or not secrets.compare_digest(
+        if lease is None:
+            detail = f"node reason {self.reason}" + (f", fault {self.fault}" if self.fault else "")
+            raise Rejected(f"a valid control lease is required ({detail})", 409)
+        if lease["owner"] != user or not secrets.compare_digest(
                 str(data.get("lease_id", "")).encode(), lease["id"].encode()):
             raise Rejected("a valid control lease is required", 409)
         if not lease["armed"]:
@@ -818,7 +821,7 @@ class Node:
         with self.lock:
             if self.lease is lease:
                 self.stream_deadline = watchdog
-            self.reason = "stream"
+                self.reason = "stream"
         request.finish({"accepted_seq": seq, "t_received": received, "t_applied": applied, "server_time": applied})
 
     def _service_task(self) -> None:

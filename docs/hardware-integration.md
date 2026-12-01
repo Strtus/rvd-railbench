@@ -144,6 +144,8 @@ The validator and bounds function run without device I/O. The opener receives `(
 | `adopt(names)` | Required for held axes. Detect drives still enabled after a restart and hold them at their measured positions. |
 | `close()` | Release transport resources after the node's stop or parking sequence. Creating or closing a session must never start motion. |
 
+The node checks the timing of the driver's read call. For a cached or subscribed sensor, the driver must check advancing device frame numbers or acquisition timestamps when available and report stale device data. A stationary axis can legitimately return the same position in consecutive fresh frames.
+
 The node reports the driver ID, command model, driver's claim and effective evidence class. A lab driver defaults to `unknown`. A simulated driver can declare `evidence="simulated"`. For a real controller, the installed driver declares `evidence="physical"` and the operator sets `"device_kind": "physical"` in the matching site profile. The research client checks that declaration against the hashed public profile. A physical driver alone leaves the evidence unknown. A simulated site declaration identifies an emulator even when it uses the Modbus transport. Existing Modbus profiles without the new field retain the original driver-reported label.
 
 The portable snapshot contains normalized SI axes and timing and omits third-party vendor settings. Reading an archived external snapshot on a research computer does not require installing its driver. The positive physical label records what the driver and the site reported. Use an independent acceptance record to identify the commissioned device and verify its measurements.

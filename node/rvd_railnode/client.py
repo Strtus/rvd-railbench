@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import select
 import ssl
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -49,6 +50,13 @@ class NodeClient:
         self._context = None
         if parts.scheme == "https":
             self._context = ssl.create_default_context(cafile=str(ca_file) if ca_file else None)
+        self._host, self._port = parts.hostname, parts.port
+        self._via_proxy = (parts.hostname not in ("127.0.0.1", "localhost", "::1")
+                           and bool(urllib.request.getproxies().get(parts.scheme))
+                           and not urllib.request.proxy_bypass(parts.netloc))
+        self._pool_lock = threading.Lock()
+        self._idle: dict[bool, HTTPConnection] = {}
+        self._pool_generation = 0
         self.lease: dict[str, Any] | None = None
         self.seq = 0
         self.heartbeat_error: Exception | None = None
@@ -67,20 +75,82 @@ class NodeClient:
         if body is not None:
             data = json.dumps(body, allow_nan=False).encode()
             headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+        if not path.startswith("/") or path.startswith("//"):
+            raise NodeError("node requests require a path on the configured origin")
         try:
-            with urllib.request.urlopen(request, timeout=timeout or self.timeout_s, context=self._context) as reply:
-                return json.load(reply)
-        except urllib.error.HTTPError as exc:
+            if self._via_proxy:
+                # Preserve urllib's configured proxy, bypass and proxy-authentication behavior.
+                request = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
+                try:
+                    with urllib.request.urlopen(request, timeout=timeout or self.timeout_s, context=self._context) as reply:
+                        return json.load(reply)
+                except urllib.error.HTTPError as exc:
+                    with exc:
+                        status, reason = exc.code, exc.reason
+                        try:
+                            raw = exc.read()
+                        except (OSError, HTTPException):
+                            raw = b""
+            else:
+                status, reason, raw = self._exchange(method, path, data, headers, timeout or self.timeout_s)
+            if 200 <= status < 300:
+                return json.loads(raw)
             try:
-                message = json.load(exc).get("error", exc.reason)
-            except (ValueError, OSError, HTTPException, AttributeError):
-                message = exc.reason
-            finally:
-                exc.close()
-            raise NodeError(str(message), exc.code) from None
+                message = json.loads(raw).get("error", reason)
+            except (ValueError, AttributeError):
+                message = reason
+            raise NodeError(str(message), status)
         except (OSError, ValueError, HTTPException) as exc:
             raise NodeError(f"cannot reach the node at {self.url}: {exc}") from None
+
+    def _exchange(self, method: str, path: str, data: bytes | None, headers: dict[str, str],
+                  timeout: float) -> tuple[int, str, bytes]:
+        heartbeat = path == "/v1/heartbeat"
+        with self._pool_lock:
+            connection = self._idle.pop(heartbeat, None)
+            generation = self._pool_generation
+        # An idle RPC socket has no outstanding responses. Discard a peer close before writing.
+        if connection is not None and (connection.sock is None or select.select([connection.sock], [], [], 0)[0]):
+            connection.close()
+            connection = None
+        retry_read = connection is not None and method == "GET"
+        while True:
+            if connection is None:
+                if self._context is None:
+                    connection = HTTPConnection(self._host, self._port, timeout=timeout)
+                else:
+                    connection = HTTPSConnection(self._host, self._port, timeout=timeout, context=self._context)
+            try:
+                if connection.sock is not None:
+                    connection.sock.settimeout(timeout)
+                connection.timeout = timeout
+                connection.request(method, path, body=data, headers=headers)
+                with connection.getresponse() as reply:
+                    result = reply.status, reply.reason, reply.read()
+                    reusable = not reply.will_close and connection.sock is not None
+                if reusable:
+                    with self._pool_lock:
+                        if generation == self._pool_generation and heartbeat not in self._idle:
+                            self._idle[heartbeat] = connection
+                            connection = None
+                return result
+            except ConnectionError:
+                # A server may retire a cached socket just after the idle check.
+                # Only a read-only GET may be repeated, once and on a fresh connection.
+                if not retry_read:
+                    raise
+                retry_read = False
+            finally:
+                if connection is not None:
+                    connection.close()
+                    connection = None
+
+    def _close_connections(self) -> None:
+        with self._pool_lock:
+            self._pool_generation += 1
+            idle, self._idle = self._idle, {}
+        for connection in idle.values():
+            connection.close()
 
     def capabilities(self) -> dict[str, Any]:
         result = self.request("GET", "/v1/capabilities")
@@ -105,21 +175,19 @@ class NodeClient:
             body["timeout_s"] = timeout_s
         self.lease = self.request("POST", "/v1/lease", body, timeout=30)
         self.seq, self.heartbeat_error = 0, None
-        self._beat_stop.clear()
-        self._beat = threading.Thread(target=self._heartbeat, args=(heartbeat_s,), daemon=True,
+        self._beat_stop = threading.Event()
+        self._beat = threading.Thread(target=self._heartbeat, args=(heartbeat_s, self.lease, self._beat_stop), daemon=True,
                                       name="rail-node-heartbeat")
         self._beat.start()
         return self.lease
 
-    def _heartbeat(self, interval: float) -> None:
-        while not self._beat_stop.wait(interval):
-            lease = self.lease
-            if lease is None:
-                return
+    def _heartbeat(self, interval: float, lease: dict[str, Any], stopped: threading.Event) -> None:
+        while not stopped.wait(interval):
             try:
                 self.request("POST", "/v1/heartbeat", {"lease_id": lease["lease_id"]})
             except NodeError as exc:
-                self.heartbeat_error = exc
+                if not stopped.is_set() and self.lease is lease:
+                    self.heartbeat_error = exc
                 return
 
     def _require_lease(self) -> dict[str, Any]:
@@ -158,6 +226,8 @@ class NodeClient:
                 self.request("POST", "/v1/release", {"lease_id": lease["lease_id"]}, timeout=self.timeout_s)
             except NodeError:
                 pass  # If release is unreachable, the independent node watchdog still expires.
+            finally:
+                self._close_connections()
             raise
 
     def task(self, points: list[dict[str, Any]]) -> dict[str, Any]:
@@ -169,6 +239,7 @@ class NodeClient:
             return self.request("POST", "/v1/stop", {}, timeout=30)
         finally:
             self._end_lease()
+            self._close_connections()
 
     def reset(self) -> dict[str, Any]:
         return self.request("POST", "/v1/reset", {}, timeout=30)
@@ -179,6 +250,7 @@ class NodeClient:
     def release(self) -> None:
         lease = self.lease
         if lease is None:
+            self._close_connections()
             return
         self._end_lease()
         try:
@@ -186,6 +258,8 @@ class NodeClient:
         except NodeError as exc:
             if exc.status != 409:  # 409: the node already revoked control
                 raise
+        finally:
+            self._close_connections()
 
     def _end_lease(self) -> None:
         self._beat_stop.set()

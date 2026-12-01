@@ -15,6 +15,8 @@ The [external controller](external-control.md#step-exchange) receives a 3D Hill-
 
 Compare the node profiles for [independent](../examples/portability/xy-node.json), [coordinated](../examples/portability/xy-coordinated-node.json) and [CoreXY](../examples/portability/xy-corexy-node.json) devices. For another protocol or command model, register a matching node driver’s `DriverSpec` in the `rvd_railnode.drivers` entry-point group.
 
+The [stage comparison test](../node/tests/test_architecture_contrast.py) sends the same XY target of (120, 90) mm to two nodes. Both admit up to 500 mm on each Cartesian axis. The coordinated stage reaches the target on both axes together. With 200 mm of positive travel on motor A, CoreXY rejects the move because A would need 210 mm. Two subsequent samples confirm that both motors stayed at their start positions.
+
 **What the two group simulators measure.** Each synchronized cubic segment starts and ends at rest and respects its configured speed and acceleration limits within that segment. A new target during motion starts another segment at the current position with zero initial velocity. A stop freezes the group immediately. Velocity can therefore jump at either transition. Measure braking distance and transient acceleration on the real rig.
 
 Both simulators return continuous ideal positions. The advertised axis `resolution` informs minimum-speed and tolerance checks while the reported positions retain sub-count values. Node status `hardware_connected` reports backend availability. Both backends report `driver_evidence` as `simulated`. Use the per-axis provenance to identify each observation’s source.

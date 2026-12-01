@@ -95,15 +95,22 @@ def run(layout, output, architecture="independent"):
                             raise RuntimeError("external session did not start")
                         time.sleep(0.02)
                     endpoint = json.loads(ready.read_text(encoding="utf-8"))
-                    outcome, reason = run_controller(ready, law)
+                    try:
+                        outcome, reason = run_controller(ready, law)
+                    finally:
+                        # END comes from rail_main. The launcher still needs to close the bridge and seal its logs.
+                        exit_code = process.wait(timeout=10)
                     if (outcome, reason) != ("COMPLETE", "MAX_STEPS"):
                         raise RuntimeError(f"external runtime ended with {outcome} {reason}")
-                    if process.wait(timeout=10) != 0:
-                        raise RuntimeError("external runtime failed")
+                    if exit_code != 0:
+                        raise RuntimeError(f"external launcher exited with code {exit_code}")
                 finally:
                     if process.poll() is None:
                         process.terminate()
-                        process.wait(timeout=10)
+                        try:
+                            process.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
     directory = Path(endpoint["experiment_dir"])
     result = score(directory)
     result["architecture"] = architecture

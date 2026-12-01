@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import copy
 import csv
 import json
@@ -22,7 +23,7 @@ from plc_emulator import PlcEmulator
 from rvd_railnode.client import NodeClient
 from rvd_railnode.node import Node, Settings
 from rvd_railnode.plc import PlcBackend
-from rvd_railnode.server import NodeServer, UserStore
+from rvd_railnode.server import Handler, NodeServer, UserStore
 
 
 class SoakClient(NodeClient):
@@ -35,10 +36,51 @@ class SoakClient(NodeClient):
         return reply
 
 
+class ObservedHandler(Handler):
+    """Count parsed request lines and headers, including requests later rejected by the node."""
+
+    def handle(self):
+        self.parsed_on_socket = 0
+        with self.server.observation_lock:
+            self.server.active_handlers += 1
+            self.server.peak_active_handlers = max(self.server.peak_active_handlers, self.server.active_handlers)
+        try:
+            super().handle()
+        finally:
+            with self.server.observation_lock:
+                self.server.active_handlers -= 1
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        route = f"{self.command} {self.path.partition('?')[0]}"
+        with self.server.observation_lock:
+            self.server.routes[route] += 1
+            if self.parsed_on_socket:
+                self.server.reused_requests += 1
+        self.parsed_on_socket += 1
+        return True
+
+
+class ObservedServer(NodeServer):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.RequestHandlerClass = ObservedHandler
+        self.observation_lock = threading.Lock()
+        self.routes = Counter()
+        self.reused_requests = self.active_handlers = self.peak_active_handlers = 0
+
+    def metrics(self):
+        with self.observation_lock:
+            return {"accepted_tcp_connections": self.tcp_connections_accepted,
+                    "parsed_requests": sum(self.routes.values()), "reused_requests": self.reused_requests,
+                    "peak_active_handlers": self.peak_active_handlers, "requests_by_route": dict(self.routes)}
+
+
 MEASURES = ("schedule_lag_s", "fresh_request_s", "node_read_s", "sample_age_at_client_s",
             "command_ack_s", "node_receive_to_applied_s", "cycle_s")
 FIELDS = ("slot", "scheduled_s", "sample_seq", "sample_seq_delta", "x_m", "z_m", "x_target_m",
-          "z_target_m", "ack_seq", *MEASURES, "error")
+          "z_target_m", "ack_seq", *MEASURES, "error_stage", "error")
 
 
 def distribution(values):
@@ -62,6 +104,7 @@ def stream(client, report, writer, output, duration, period):
     watchdog = max(0.5, period * 1.8)
     client.acquire("stream", ["x", "z"], period_s=period, timeout_s=watchdog, heartbeat_s=0.25)
     start = time.monotonic()
+    report["stream_started_monotonic_s"] = start
     previous = None
     timings = {name: [] for name in MEASURES}
     seq_deltas = []
@@ -81,9 +124,11 @@ def stream(client, report, writer, output, duration, period):
             tick = time.monotonic()
             row = {"slot": slot, "scheduled_s": scheduled, "schedule_lag_s": tick - (start + scheduled)}
             report["attempted_cycles"] += 1
+            stage = "fresh_state"
             try:
                 state = client.state(fresh=True)
                 measured = time.monotonic()
+                stage = "sample_check"
                 encoder = state["sensors"]["encoders"]
                 if state["fault"] or not encoder["ok"]:
                     raise RuntimeError(state["fault"] or encoder["error"])
@@ -100,10 +145,13 @@ def stream(client, report, writer, output, duration, period):
                 wave = math.sin(2 * math.pi * scheduled / 6)
                 target = {"x": 0.1 + 0.008 * wave, "z": 0.1 - 0.002 * wave}
                 row.update(x_target_m=target["x"], z_target_m=target["z"])
+                stage = "setpoint"
+                report["setpoints_attempted"] += 1
                 sent = time.monotonic()
                 ack = client.setpoint(target, {"x": 0.05, "z": 0.012}, sample_time=encoder["sample_time"],
                                       deadline=start + scheduled + period, watchdog_deadline=sent + watchdog * 0.95)
                 received = time.monotonic()
+                stage = "ack_check"
                 row.update(ack_seq=ack["accepted_seq"], command_ack_s=received - sent,
                            node_receive_to_applied_s=ack["t_applied"] - ack["t_received"],
                            cycle_s=received - tick)
@@ -113,6 +161,7 @@ def stream(client, report, writer, output, duration, period):
                 if received > start + scheduled + period:
                     report["late_acknowledgments"] += 1
             except Exception as exc:
+                row["error_stage"] = stage
                 row["error"] = f"{type(exc).__name__}: {exc}"
                 raise
             finally:
@@ -128,7 +177,9 @@ def stream(client, report, writer, output, duration, period):
         if not final_state["control"] or final_state["fault"] or client.heartbeat_error:
             raise RuntimeError(f"stream ended unexpectedly: {final_state['reason']}, {client.heartbeat_error}")
     finally:
-        report["stream_elapsed_wall_s"] = time.monotonic() - start
+        end = time.monotonic()
+        report["stream_ended_monotonic_s"] = end
+        report["stream_elapsed_wall_s"] = end - start
         report["timing_seconds"] = {name: distribution(values) for name, values in timings.items()}
         report["sample_seq_delta"] = distribution(seq_deltas)
         report["extra_node_polls_between_observations"] = sum(max(0, delta - 1) for delta in seq_deltas)
@@ -140,12 +191,14 @@ def run(directory, duration, period):
     begin = time.monotonic()
     report = {"status": "failed", "duration_requested_s": duration, "period_s": period,
               "planned_cycles": math.ceil(duration / period), "attempted_cycles": 0, "acknowledged_cycles": 0,
+              "setpoints_attempted": 0,
               "missed_schedule_slots": 0, "late_acknowledgments": 0,
               "path": "loopback HTTP node -> loopback TCP Modbus emulator (X pulse, Z servo)",
               "sample_source": "node poll sequence and read-start time; additional polls are not dropped PLC frames",
               "timing_source": "one host monotonic clock; node apply time means command call completed",
               "clock": {"implementation": time.get_clock_info("monotonic").implementation,
                         "resolution_s": time.get_clock_info("monotonic").resolution}}
+    server = None
     try:
         profile = copy.deepcopy(PROFILE)
         with tempfile.TemporaryDirectory() as tmp, PlcEmulator(profile, {"x": 1000, "z": 60000}) as plc:
@@ -154,7 +207,7 @@ def run(directory, duration, period):
             token = secrets.token_urlsafe(36)
             users = Path(tmp) / "users.json"
             users.write_text(json.dumps({"soak": token}), encoding="utf-8")
-            with NodeServer(("127.0.0.1", 0), node, UserStore(users)) as server:
+            with ObservedServer(("127.0.0.1", 0), node, UserStore(users)) as server:
                 serving = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
                 node.start()
                 serving.start()
@@ -165,7 +218,8 @@ def run(directory, duration, period):
                             writer = csv.DictWriter(output, fieldnames=FIELDS)
                             writer.writeheader()
                             stream(client, report, writer, output, duration, period)
-                    released = client.state(fresh=True)
+                        client.release()
+                        released = client.state(fresh=True)
                     report["lease_released"] = released["control"] is None and not released["armed"]
                     report["final_positions_m"] = released["position"]
                     report["modbus_tcp_requests"] = plc.requests
@@ -182,9 +236,12 @@ def run(directory, duration, period):
     except (Exception, KeyboardInterrupt) as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
     finally:
+        if server is not None:
+            report["http_server"] = server.metrics()
         report["total_wall_s"] = time.monotonic() - begin
         report["unattempted_cycles"] = report["planned_cycles"] - report["attempted_cycles"]
-        report["attempted_without_confirmed_ack"] = report["attempted_cycles"] - report["acknowledged_cycles"]
+        report["cycles_without_confirmed_ack"] = report["attempted_cycles"] - report["acknowledged_cycles"]
+        report["setpoints_without_confirmed_ack"] = report["setpoints_attempted"] - report["acknowledged_cycles"]
         (directory / "summary.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return report
 
