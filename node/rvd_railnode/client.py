@@ -8,6 +8,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -73,12 +74,12 @@ class NodeClient:
         except urllib.error.HTTPError as exc:
             try:
                 message = json.load(exc).get("error", exc.reason)
-            except (ValueError, OSError, AttributeError):
+            except (ValueError, OSError, HTTPException, AttributeError):
                 message = exc.reason
             finally:
                 exc.close()
             raise NodeError(str(message), exc.code) from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, HTTPException) as exc:
             raise NodeError(f"cannot reach the node at {self.url}: {exc}") from None
 
     def capabilities(self) -> dict[str, Any]:
@@ -141,7 +142,23 @@ class NodeClient:
             body["sample_time"] = sample_time
         if watchdog_deadline is not None:
             body["watchdog_deadline"] = watchdog_deadline
-        return self.request("POST", "/v1/setpoint", body, timeout=lease["timeout_s"] + 2.0)
+        try:
+            receipt = self.request("POST", "/v1/setpoint", body, timeout=lease["timeout_s"] + 2.0)
+            if (not isinstance(receipt, dict) or type(receipt.get("accepted_seq")) is not int
+                    or receipt["accepted_seq"] != body["seq"]):
+                raise NodeError("node returned no matching setpoint acknowledgement")
+            return receipt
+        except NodeError as exc:
+            if exc.status is not None and 400 <= exc.status < 500:
+                raise
+            # The write may already have reached some or all drives. Never re-send it.
+            if self.lease is lease:
+                self._end_lease()
+            try:
+                self.request("POST", "/v1/release", {"lease_id": lease["lease_id"]}, timeout=self.timeout_s)
+            except NodeError:
+                pass  # If release is unreachable, the independent node watchdog still expires.
+            raise
 
     def task(self, points: list[dict[str, Any]]) -> dict[str, Any]:
         lease = self._require_lease()
