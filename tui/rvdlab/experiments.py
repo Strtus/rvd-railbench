@@ -3,12 +3,33 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import EXTERNAL_CONTROLLER, read_snapshot
 from .project import Project, ProjectError
+from .run_manifest import seal_run
+
+
+def node_archive_environment() -> dict[str, str]:
+    # The launcher owns sidecars that are still open when the C++ runtime exits.
+    return {**os.environ, "RVDLAB_NODE_ARCHIVE_WRITER": "launcher"}
+
+
+def finish_node_record(directory: Path, provenance: dict) -> None:
+    if not directory.is_dir():
+        return
+    metadata = _json(directory / "metadata.json")
+    if metadata.get("run_manifest_required") and (directory / "checksums.sha256").is_file():
+        seal_run(directory, source="node-bridge", provenance=provenance)
+    else:
+        # Older runtimes and interrupted runs can still retain the node information.
+        path = directory / "rail_node.json"
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(provenance, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        temporary.replace(path)
 
 
 @dataclass
@@ -25,6 +46,8 @@ class ExperimentRecord:
     backend: str = ""
     hardware: bool | None = None
     complete: bool = False
+    requires_manifest: bool = False
+    node_source: str = ""
     controller: str = ""
     external_name: str = ""
 
@@ -39,22 +62,41 @@ class ExperimentRecord:
 
 def _json(path: Path) -> dict:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _node_source(path: Path) -> str:
+    axes = _json(path / "rail_node.json").get("axis_provenance")
+    if not isinstance(axes, dict):
+        return "bridge (axes unknown)"
+    kinds = set()
+    for axis in ("x", "y", "z"):
+        details = axes.get(axis)
+        kind = details.get("execution") if isinstance(details, dict) else None
+        if kind not in ("physical", "simulated", "fixed"):
+            return "bridge (axes unknown)"
+        kinds.add(kind)
+    return f"{kinds.pop()} axes" if len(kinds) == 1 else "mixed axes"
 
 
 def read_experiment(path: Path) -> ExperimentRecord | None:
     metadata = _json(path / "metadata.json")
     if not metadata:
         return None
+    required = metadata.get("run_manifest_required") is True
+    is_bridge = metadata.get("rail") == "bridge" or metadata.get("hardware") is True
     record = ExperimentRecord(
         path=path,
         started=str(metadata.get("started_utc", "")),
         clock=str(metadata.get("clock", "")),
         backend=str(metadata.get("backend", "")),
         hardware=metadata.get("hardware"),
-        complete=(path / "checksums.sha256").is_file(),
+        complete=(path / "checksums.sha256").is_file() and (not required or (path / "run_manifest.json").is_file()),
+        requires_manifest=required,
+        node_source=_node_source(path) if is_bridge else "",
         controller=str(metadata.get("controller", "")),
         external_name=str(metadata.get("external_name") or ""),
     )

@@ -29,6 +29,7 @@ struct Step {
   Vec3 velocity{kNoStamp, kNoStamp, kNoStamp};
   Command command;
   CommandAck acknowledgment;
+  bool have_intent = false, dispatched = false;
   double started = kNoStamp, received = kNoStamp, tracking_error = kNoStamp;
 
   Step(int k, double tick, double period) {
@@ -84,9 +85,12 @@ class HoldOnExit {
   bool held_ = false;
 };
 
-void write_step(std::ofstream& csv, const Step& step, const char* status, const std::string& reason) {
+void write_step(std::ofstream& csv, Experiment& experiment, const Step& step, const char* status,
+                const std::string& reason) {
   const auto& m = step.measurement;
   const auto& c = step.command;
+  experiment.command_step(c.k, m.frame_id, step.have_intent ? &c : nullptr,
+                          step.dispatched ? &step.acknowledgment : nullptr, reason, m.read_error);
   auto value = [&](double v) {
     csv << ',';
     if (has(v)) csv << v;
@@ -195,6 +199,7 @@ int run_external(const Options& opt) {
         } else if (kind != Reply::Reference) {
           safety.fault("EXTERNAL_PROTOCOL");
         } else {
+          step.have_intent = true;
           command.rail_target = frames.hill_to_rail(step.target);
           command.rail_reference = command.rail_target;
           command.rail_velocity = frames.hill_velocity_to_rail(step.velocity);
@@ -210,6 +215,7 @@ int run_external(const Options& opt) {
             }
           }
           if (safety.state() == RuntimeState::Running && safety.deadline(io->now_s(), command.t_arrive)) {
+            step.dispatched = true;
             if (safety.communication(io->send_target(command, step.acknowledgment), true) &&
                 safety.acknowledgment(step.acknowledgment, io->now_s(), command.t_arrive,
                                       opt.bridge_port > 0)) {
@@ -233,7 +239,7 @@ int run_external(const Options& opt) {
       exit_code = k == 0 && !has(step.started) ? 3 : 1;
       hold.hold();
       experiment.event(io->now_s(), "fault", reason);
-      write_step(csv, step, "ABORT", reason);
+      write_step(csv, experiment, step, "ABORT", reason);
       break;
     }
     if (stop || k == opt.max_steps) {
@@ -242,10 +248,10 @@ int run_external(const Options& opt) {
         reason = "CLIENT_STOP";
       }
       hold.hold();
-      write_step(csv, step, outcome.c_str(), reason);
+      write_step(csv, experiment, step, outcome.c_str(), reason);
       break;
     }
-    write_step(csv, step, "RUN", "");
+    write_step(csv, experiment, step, "RUN", "");
   }
 
   safety.transition(RuntimeState::Stopped);

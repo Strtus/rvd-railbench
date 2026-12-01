@@ -86,7 +86,10 @@ Vec3 SimulatedRailIO::delayed_position(double acquired) const {
   return history_.back().position;
 }
 bool SimulatedRailIO::read_measurement(Measurement& m) {
-  if (options_.sim_fail_read_at >= 0 && read_count_ >= options_.sim_fail_read_at) return false;
+  if (options_.sim_fail_read_at >= 0 && read_count_ >= options_.sim_fail_read_at) {
+    m.read_error = "injected simulator read failure";
+    return false;
+  }
   ++read_count_;
   const double now = now_s();
   integrate(now);
@@ -122,8 +125,16 @@ bool SimulatedRailIO::read_measurement(Measurement& m) {
   return true;
 }
 bool SimulatedRailIO::send_target(const Command& c, CommandAck& ack) {
-  if (held_ || (options_.sim_fail_send_at >= 0 && send_count_ >= options_.sim_fail_send_at)) return false;
-  if (!has(c.t_arrive) || !has(c.t_tick) || c.t_arrive <= now_s()) return false;
+  auto reject = [&](const char* reason) {
+    ack.response = "simulator_rejected";
+    ack.error = reason;
+    return false;
+  };
+  if (held_) return reject("simulator is holding");
+  if (options_.sim_fail_send_at >= 0 && send_count_ >= options_.sim_fail_send_at)
+    return reject("injected simulator send failure");
+  if (!has(c.t_arrive) || !has(c.t_tick) || c.t_arrive <= now_s())
+    return reject("invalid simulator deadline");
   Vec3 reference = c.rail_target, speed{};
   for (int i = 0; i < 3; ++i) {
     if (has(c.rail_reference[i])) reference[i] = c.rail_reference[i];
@@ -131,7 +142,7 @@ bool SimulatedRailIO::send_target(const Command& c, CommandAck& ack) {
         c.rail_target[i] > options_.rail.rail_max[i] || reference[i] < options_.rail.rail_min[i] ||
         reference[i] > options_.rail.rail_max[i] ||
         std::fabs(c.rail_velocity[i]) > options_.rail.rail_vmax[i])
-      return false;
+      return reject("target or velocity outside simulator limits");
     speed[i] = std::fabs(c.rail_velocity[i]);
   }
   ++send_count_;
@@ -146,6 +157,7 @@ bool SimulatedRailIO::send_target(const Command& c, CommandAck& ack) {
   }
   ack = {};
   ack.t_sent = now;
+  ack.response = "simulator_accepted";
   return true;  // no fictional PLC acknowledgment
 }
 }  // namespace rvd

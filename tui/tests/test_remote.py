@@ -22,6 +22,7 @@ from rvd_railnode.sim import SimBackend  # noqa: E402
 from rvdlab.app import RvdLabApp  # noqa: E402
 from rvdlab.config import MODEL_ID  # noqa: E402
 from rvdlab.project import find_build  # noqa: E402
+from rvdlab.run_manifest import verify_run  # noqa: E402
 from rvdlab.remote import (  # noqa: E402
     REMOTE_TIMING, SPEED_FLOOR, Bridge, SensorLog, SimAxis, connect, connection_path, move, remote_override,
 )
@@ -172,6 +173,7 @@ def test_sensor_write_failure_preserves_samples_and_does_not_stop_control(node, 
     assert pos(bridge.answer(["READ"]))[-1] == 0
     assert rail.snapshot()["control"] is not None
     assert messages == ["sensor log stopped: disk full"]
+    assert bridge.describe()["sensor_recording"] == {"rows_written": 1, "write_error": "OSError"}
     bridge.close()
     assert path.read_bytes() == recorded
 
@@ -471,6 +473,8 @@ async def test_a_run_with_z_simulated_leaves_the_rail_z_alone(node, tmp_path, pr
         assert state["position"]["x"] != pytest.approx(START[0], abs=1e-6)
         note = json.loads(next((tmp_path / "experiments").glob("*/rail_node.json")).read_text())
         assert note["simulated_axes"] == ["z"] and set(note["speed_floor_m_s"]) == {"x", "y"}
+        assert verify_run(screen.experiment).source == "node-bridge"
+        assert note["initial_position_m"]["z"] == pytest.approx(START[2])
         with (screen.experiment / "sensors.csv").open(newline="") as stream:
             samples = list(csv.DictReader(stream))
         assert all(float(r["enc_z"]) == pytest.approx(START[2]) for r in samples)

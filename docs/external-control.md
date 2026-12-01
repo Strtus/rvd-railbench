@@ -99,9 +99,11 @@ the outcome if the client loses its connection.
 
 The [Experiment Manager](../README.md#experiment-records-and-replay) lists external sessions
 with built-in controller runs. `trajectory.csv` records measured positions,
-references, actual command positions and speeds in rail units, tracking error,
+references, mapped command positions and speeds in rail units, tracking error,
 timing, and status. `controller.csv` carries the Hill-coordinate measurements and
-external references. `metadata.json`, `configuration.ini`, `events.jsonl`,
-`summary.json`, and `checksums.sha256` capture context and run integrity. The logs support
-trajectory and tracking-error comparison across runs. PFCR replay is limited
-to its built-in controller.
+external references. Inspect `commands.jsonl` for dispatch and acknowledgment
+before counting a command. On node runs, `rail_node.json` reports the per-axis
+source, and `sensors.csv` holds encoder and available optical data.
+Use `rvdlab verify EXPERIMENT_DIR` to verify the archive, including the node
+records when present. These records support trajectory and tracking-error
+comparison across runs. Numerical controller-output replay is available for PFCR.

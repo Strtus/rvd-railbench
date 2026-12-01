@@ -32,6 +32,10 @@ def main(argv: list[str] | None = None) -> int:
         from .demo import main as demo_main
 
         return demo_main(argv[1:])
+    if argv[:1] == ["verify"]:
+        from .run_manifest import main as verify_main
+
+        return verify_main(argv[1:])
     if argv[:1] == ["external"]:
         from .external import main as external_main
 
@@ -45,7 +49,8 @@ def main(argv: list[str] | None = None) -> int:
                                      epilog="Use 'rvdlab update' to upgrade a pip installation, "
                                             "'rvdlab demo DIRECTORY' to run a complete simulation, "
                                             "'rvdlab example simulink DIRECTORY' to export the MATLAB example, "
-                                            "or 'rvdlab external --help' for external control.")
+                                            "'rvdlab external --help' to connect an external controller, "
+                                            "or 'rvdlab verify RUN_DIR' to check saved experiment files.")
     parser.add_argument("--root", type=Path, help="RVD-RailBench installation or checkout (default: detected)")
     parser.add_argument("--config", type=Path, action="append",
                         help="rail_main configuration file, applied in order; replaces configs/*.ini")

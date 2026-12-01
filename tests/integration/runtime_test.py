@@ -75,8 +75,15 @@ assert json.loads((contact / "summary.json").read_text())["outcome"] == "DOCKED"
 assert any('"contact"' in line for line in (contact / "events.jsonl").read_text().splitlines())
 run("frozen", ["--sim-freeze-at", "1"], 1, "SENSOR_FROZEN")
 run("read-failed", ["--sim-fail-read-at", "3"], 1, "READ_FAILED")
-run("initial-read-failed", ["--sim-fail-read-at", "0"], 3, "READ_FAILED")
-run("send-failed", ["--sim-fail-send-at", "2"], 1, "SEND_FAILED")
+initial_failure = run("initial-read-failed", ["--sim-fail-read-at", "0"], 3, "READ_FAILED")
+initial_command = json.loads((initial_failure / "commands.jsonl").read_text())
+assert initial_command["k"] == -1 and initial_command["target_m"] is None
+assert initial_command["dispatch_called"] is False and initial_command["detail"] == "injected simulator read failure"
+send_failure = run("send-failed", ["--sim-fail-send-at", "2"], 1, "SEND_FAILED")
+attempts = [json.loads(line) for line in (send_failure / "commands.jsonl").read_text().splitlines()]
+assert [row["response"] for row in attempts] == ["simulator_accepted", "simulator_accepted", "simulator_rejected"]
+assert attempts[-1]["dispatch_called"] and attempts[-1]["reason"] == "SEND_FAILED"
+assert all(row["bridge_progress"] == "not_attempted" and row["controller"] == "pfcr-dqp" for row in attempts)
 run("stale", ["--sim-latency", "0.4"], 3, "STALE_MEASUREMENT")
 bounded = run("bounded", ["--bounded", "--sim-latency", "0"], 1, "MAX_STEPS")
 invoke(replay, [bounded, model], 0)
