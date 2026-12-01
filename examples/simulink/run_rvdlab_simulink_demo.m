@@ -6,6 +6,8 @@ end
 
 folder = fileparts(mfilename('fullpath'));
 root = fileparts(fileparts(folder));
+inCheckout = strcmpi(folder, fullfile(root, 'examples', 'simulink')) && ...
+    isfile(fullfile(root, 'tui', 'rvdlab', '__main__.py'));
 model = 'rvdlab_external_demo';
 modelFile = fullfile(folder, [model '.slx']);
 if bdIsLoaded(model) && ~strcmpi(get_param(model, 'FileName'), modelFile)
@@ -23,24 +25,34 @@ mkdir(tempFolder);
 readyFile = fullfile(tempFolder, 'ready.json');
 logFile = fullfile(tempFolder, 'rvdlab.log');
 steps = 17;
+options = {python, '-B', '-m', 'rvdlab', 'external'};
+if inCheckout
+    options = [options, {'--root', root}];
+end
+options = [options, {'--config', fullfile(folder, 'rail-demo.ini'), ...
+                     '--ready-file', readyFile, '--max-steps', num2str(steps), ...
+                     '--name', 'rvdlab-cwh-demo'}];
 command = java.util.ArrayList();
-for argument = {python, '-B', '-m', 'rvdlab', 'external', '--root', root, ...
-                '--config', fullfile(folder, 'rail-demo.ini'), ...
-                '--ready-file', readyFile, '--max-steps', num2str(steps), ...
-                '--name', 'rvdlab-cwh-demo'}
+for argument = options
     command.add(java.lang.String(argument{1}));
 end
 builder = java.lang.ProcessBuilder(command);
-builder.directory(java.io.File(root));
 builder.redirectErrorStream(true);
 builder.redirectOutput(java.io.File(logFile));
-pythonPath = [fullfile(root, 'tui') pathsep fullfile(root, 'node')];
-existingPath = getenv('PYTHONPATH');
-if ~isempty(existingPath)
-    pythonPath = [pythonPath pathsep existingPath];
-end
 environment = builder.environment();
-environment.put('PYTHONPATH', pythonPath);
+if inCheckout
+    builder.directory(java.io.File(root));
+    pythonPath = [fullfile(root, 'tui') pathsep fullfile(root, 'node')];
+    existingPath = getenv('PYTHONPATH');
+    if ~isempty(existingPath)
+        pythonPath = [pythonPath pathsep existingPath];
+    end
+    environment.put('PYTHONPATH', pythonPath);
+else
+    % Use the package installed in the selected Python environment.
+    builder.directory(java.io.File(folder));
+    environment.remove('PYTHONPATH');
+end
 try
     process = builder.start();
 catch exception
