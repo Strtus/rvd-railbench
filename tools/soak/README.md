@@ -42,6 +42,16 @@ Both tiers measure software behavior on one host. The TCP emulator models a regi
 
 ### Comparing overlapping streams
 
+In GitHub Actions, select **Rail node endurance test** and **Run workflow**. The default `linux-single` mode runs one stream on Ubuntu. Select `windows-pair` to run two independent loopback rigs concurrently on the same Windows runner. The duration input applies to each stream. Both modes archive the full `soak-report/` directory on success or failure under the `modbus-endurance-report` artifact.
+
+To run the pair locally for ten minutes per stream:
+
+```sh
+python -I tools/soak/run_pair.py --duration-s 600 --period-s 0.2 --output soak-report
+```
+
+The pair writes each stream's records under `soak-report/a/` and `soak-report/b/`, and writes the comparison to `soak-report/pair-summary.json`.
+
 Each summary includes the stream's absolute monotonic start and end and their difference in seconds. For two runs on the same host, the intersection of those intervals measures actual overlap. `attempted_cycles` counts started slots. `setpoints_attempted` counts calls to the client after fresh feedback has been obtained. A call can fail before reaching the server. A failed CSV row includes its `error_stage`; a failure at `fresh_state` made no setpoint call in that slot.
 
 `http_server` covers the entire trial, including startup, heartbeats and release. It records TCP sockets accepted, successfully parsed request lines and headers (also counted by method and route), and requests following the first parsed request on the same socket. A parsed request can still be rejected or lose its response. `peak_active_handlers` includes connection handlers waiting for another request. These counters persist in failure summaries when the server has been created. The separate `modbus_tcp_requests` field counts Modbus protocol requests handled by the PLC emulator.
