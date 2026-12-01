@@ -19,6 +19,10 @@ REMOTE_TIMING = {"clock_skew_s": 0.1, "communication_timeout_s": 0.8, "measureme
 SPEED_FLOOR = 0.1
 
 
+def physical_axes(simulated: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(axis for axis in AXES if axis not in simulated)
+
+
 class SimAxis:
     """An axis the bridge integrates itself: it runs at the commanded speed and stops at the target."""
 
@@ -167,8 +171,9 @@ class Bridge:
         self.log = log
         self.on_fault = on_fault
         self.simulated = tuple(a for a in AXES if a in simulated)
-        self.real = tuple(a for a in AXES if a not in simulated)
+        self.real = physical_axes(self.simulated)
         self.sim: dict[str, SimAxis] = {}
+        self.simulated_start: dict[str, float] = {}
         self.floor: dict[str, float] = {}
         self.stop_event = threading.Event()
         self.finished = threading.Event()
@@ -194,12 +199,13 @@ class Bridge:
         self.floor = {a: max(SPEED_FLOOR * self.axes[a]["max_speed"], self.axes[a]["min_speed"]) for a in self.real}
         if self.simulated:
             here, now = self.node.state(fresh=True)["position"], time.monotonic()
-            self.sim = {a: SimAxis(float(here[a]), now) for a in self.simulated}
+            self.simulated_start = {a: float(here[a]) for a in self.simulated}
+            self.sim = {a: SimAxis(value, now) for a, value in self.simulated_start.items()}
         self.node.acquire("stream", self.real, period_s=period_s, timeout_s=timeout_s)
 
     def describe(self) -> dict[str, Any]:
         return {"simulated_axes": list(self.simulated),
-                "simulated_start": {a: s.position for a, s in self.sim.items()} if self.sim else {},
+                "simulated_start": self.simulated_start.copy(),
                 "simulated_model": "commanded speed, stops at the target" if self.sim else None,
                 "speed_floor_m_s": self.floor}
 
