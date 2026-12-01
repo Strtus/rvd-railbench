@@ -24,10 +24,11 @@ def invoke(exe, args, rc):
     assert result.returncode == rc, (result.returncode, result.stdout, result.stderr)
     return result
 
-def run(name, args, rc, reason):
+def run(name, args, rc, reason, *, export_failed=False):
     directory = scratch / name
     result = invoke(rail, ["--fast", "--noise", "0", "--max-steps", "12", "--model-dir", model,
                           "--experiment-dir", directory, "--log", scratch / (name + ".csv"), *args], rc)
+    assert ("cannot export compatibility CSV" in result.stderr) == export_failed, result.stderr
     summary = json.loads((directory / "summary.json").read_text())
     assert summary["reason"] == reason, (summary, result.stdout, result.stderr)
     assert summary["exit_code"] == rc
@@ -40,6 +41,28 @@ def run(name, args, rc, reason):
     return directory
 
 first = run("ideal", legacy_args, 1, "MAX_STEPS")
+assert (scratch / "ideal.csv").read_bytes() == (first / "trajectory.csv").read_bytes()
+# An existing external copy is atomically replaced by a complete trajectory.
+previous_export = scratch / "replace.csv"
+previous_export.write_bytes(b"previous export")
+replaced = run("replace", [], 1, "MAX_STEPS")
+assert previous_export.read_bytes() == (replaced / "trajectory.csv").read_bytes()
+if (scratch / "IDEAL.CSV").exists():  # Case-insensitive volume, including typical Windows installations.
+    alias = run("AliasRun", ["--log", scratch / "aliasrun" / "TRAJECTORY.csv"], 1, "MAX_STEPS")
+    assert (alias / "trajectory.csv").read_bytes() == (replaced / "trajectory.csv").read_bytes()
+    protected = scratch / "ProtectedRun"
+    export_alias = scratch / "protectedrun" / "summary.json"
+    result = invoke(rail, ["--experiment-dir", protected, "--fast", "--log", export_alias], 2)
+    assert "structured experiment files" in result.stderr and not protected.exists()
+# A failed export preserves the outcome, checksums, prior destination and replayable record.
+blocked = scratch / "blocked"
+blocked.mkdir()
+(blocked / "existing").write_bytes(b"preserve")
+unexported = run("export-failed", ["--log", blocked], 1, "MAX_STEPS", export_failed=True)
+assert (blocked / "existing").read_bytes() == b"preserve"
+assert (unexported / "trajectory.csv").read_bytes() == (replaced / "trajectory.csv").read_bytes()
+invoke(replay, [unexported, model], 0)
+assert not list(scratch.glob(".rvdlab-export-*"))
 assert json.loads((first / "metadata.json").read_text())["model_id"] == legacy.name
 baseline = json.loads((root / "tests/regression/application_baseline.json").read_text())
 with (first / "trajectory.csv").open() as stream:

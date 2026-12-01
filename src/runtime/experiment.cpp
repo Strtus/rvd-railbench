@@ -1,6 +1,7 @@
 #include "rvd/experiment.hpp"
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <iomanip>
@@ -58,17 +59,24 @@ Experiment::Experiment(const Options& o) : external_(o.external_port > 0), bridg
   launcher_manifest_ = bridge_ && writer && std::string(writer) == "launcher";
   directory_ = o.experiment_dir.empty() ? std::filesystem::path("experiments") / utc(true)
                                         : std::filesystem::path(o.experiment_dir);
-  if (!o.log.empty()) {
-    const auto export_path = std::filesystem::weakly_canonical(std::filesystem::absolute(o.log));
-    const auto experiment_path = std::filesystem::weakly_canonical(std::filesystem::absolute(directory_));
-    if (export_path.parent_path() == experiment_path && export_path.filename() != "trajectory.csv")
-      throw std::invalid_argument(
-          "--log must not overwrite structured experiment files; use trajectory.csv or an external path");
-  }
   // Atomic ownership of a new directory: never overwrite an existing experiment.
   if (!directory_.parent_path().empty()) std::filesystem::create_directories(directory_.parent_path());
   if (!std::filesystem::create_directory(directory_))
     throw std::runtime_error("experiment directory already exists: " + directory_.string());
+  if (!o.log.empty()) {
+    std::error_code error;
+    if (std::filesystem::equivalent(std::filesystem::absolute(o.log).parent_path(), directory_, error)) {
+      // Resolve aliases using the filesystem's actual identity and case rules.
+      const auto trajectory = directory_ / "trajectory.csv";
+      open(trajectory).close();
+      if (!std::filesystem::equivalent(o.log, trajectory, error)) {
+        std::filesystem::remove(trajectory);
+        std::filesystem::remove(directory_);
+        throw std::invalid_argument(
+            "--log must not overwrite structured experiment files; use trajectory.csv or an external path");
+      }
+    }
+  }
   auto config = open(directory_ / "configuration.ini");
   config << configuration_snapshot(o);
   config.close();
@@ -235,5 +243,38 @@ void Experiment::finish(const std::string& outcome, const std::string& reason, i
     std::filesystem::rename(directory_ / "run_manifest.json.tmp", directory_ / "run_manifest.json");
   }
   finished_ = true;
+}
+bool Experiment::export_trajectory(const std::string& destination) const {
+  if (destination.empty()) return false;
+  namespace fs = std::filesystem;
+  try {
+    const auto source = directory_ / "trajectory.csv";
+    std::error_code error;
+    if (fs::equivalent(source, destination, error)) return true;
+    const auto target = fs::absolute(destination);
+    if (fs::equivalent(target.parent_path(), directory_, error))
+      throw std::invalid_argument("destination is a structured experiment path");
+
+    // Stage on the destination volume so a failed copy cannot truncate an existing export.
+    fs::path staging;
+    do {
+      staging = target.parent_path() / (".rvdlab-export-" + utc(true));
+    } while (!fs::create_directory(staging));
+    const auto staged = staging / "trajectory.csv";
+    try {
+      fs::copy_file(source, staged);
+      fs::rename(staged, target);
+    } catch (...) {
+      fs::remove(staged, error);
+      fs::remove(staging, error);
+      throw;
+    }
+    fs::remove(staging, error);
+    return true;
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "warning: cannot export compatibility CSV to %s: %s\n", destination.c_str(),
+                 error.what());
+    return false;
+  }
 }
 }  // namespace rvd

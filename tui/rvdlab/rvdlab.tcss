@@ -421,7 +421,7 @@ DataTable > .datatable--hover {
     margin-bottom: 1;
 }
 
-TextModal, ConfirmModal {
+TextModal, ConfirmModal, LocatePolicyModal {
     align: center middle;
     background: #000000 60%;
 }

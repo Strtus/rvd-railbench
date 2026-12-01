@@ -295,19 +295,10 @@ int run(const Options& opt) {
   }
   if (std::ferror(log)) throw std::runtime_error("telemetry write failed");
   if (std::fclose(log_owner.release()) != 0) throw std::runtime_error("telemetry close failed");
-  // Retain the original --log/default CSV path as a compatibility export.
-  if (std::filesystem::absolute(opt.log) != std::filesystem::absolute(trajectory_path)) {
-    std::ifstream input(trajectory_path, std::ios::binary);
-    std::ofstream output(opt.log, std::ios::binary | std::ios::trunc);
-    output << input.rdbuf();
-    output.flush();
-    if (!input || !output) throw std::runtime_error("cannot export compatibility CSV: " + opt.log);
-    output.close();
-    if (!output) throw std::runtime_error("cannot close compatibility CSV: " + opt.log);
-  }
   experiment.finish(final_outcome, final_reason, exit_code);
+  const auto csv_path = experiment.export_trajectory(opt.log) ? opt.log : trajectory_path.string();
   std::printf("experiment %s; CSV %s (%d observation warnings)\n", experiment.directory().string().c_str(),
-              opt.log.c_str(), ood_warnings);
+              csv_path.c_str(), ood_warnings);
   return exit_code;
 }
 
