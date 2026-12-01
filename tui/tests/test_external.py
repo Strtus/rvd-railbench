@@ -172,6 +172,9 @@ def test_external_moves_and_releases_a_simulated_node(tmp_path, simulated_node):
         assert rail.snapshot()["control"] is None
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
         assert metadata["hardware"] is True
+        note = json.loads((directory / "rail_node.json").read_text(encoding="utf-8"))
+        assert note["node_backend"] == "simulator"
+        assert note["axis_evidence"] == dict.fromkeys("xyz", "simulated")
         with (directory / "trajectory.csv").open(newline="", encoding="utf-8") as stream:
             rows = list(csv.DictReader(stream))
         assert rows[0]["status"] == "RUN"

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import math
 import os
 import tempfile
@@ -509,8 +508,7 @@ class RendezvousScreen(Page):
             if self.bridge is not None:
                 bridge, self.bridge = self.bridge, None
                 await asyncio.to_thread(bridge.close)
-                if directory.is_dir():
-                    (directory / "rail_node.json").write_text(json.dumps(bridge.describe(), indent=1) + "\n")
+                bridge.save_record(directory)
         self.finish(directory, code)
 
     def mark_control_fault(self) -> None:

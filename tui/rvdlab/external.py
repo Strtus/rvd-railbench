@@ -240,6 +240,7 @@ def _start_runtime(project: Project, args: argparse.Namespace, controls: ExitSta
         bridge = ExternalBridge(node, log=lambda message: print(message, file=sys.stderr),
                                 on_fault=bridge_fault.set, sources=sources, rail_config=project.profile.rail,
                                 timing=project.profile.node_timing)
+        controls.callback(bridge.save_record, experiment_dir)
         controls.callback(bridge.close)
         bridge.acquire(period_s=project.profile.rail.period_s)
         bridge.record(experiment_dir / "sensors.csv")

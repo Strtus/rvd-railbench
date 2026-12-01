@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import math
 import os
 import socket
@@ -267,6 +268,12 @@ class Bridge:
                 "simulated_start": dict(self.simulated_start),
                 "simulated_model": "commanded speed, stops at the target" if self.sim else None,
                 "speed_floor_m_s": self.floor}
+
+    def save_record(self, directory: Path) -> None:
+        if directory.is_dir():
+            pending = directory / "rail_node.json.tmp"
+            pending.write_text(json.dumps(self.describe(), indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            pending.replace(directory / "rail_node.json")
 
     def record(self, path: Path) -> None:
         """Opens the sensor log on the first READ, when rail_main has created the experiment directory."""
