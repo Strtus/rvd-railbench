@@ -11,6 +11,7 @@ on:
       - "README.md"
       - "CMakeLists.txt"
       - "tui/runtime.json.in"
+      - "examples/simulink/**"
       - "tui/rvdlab/**"
       - "node/rvd_railnode/**"
   workflow_dispatch:

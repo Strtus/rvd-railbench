@@ -103,6 +103,13 @@ if(SKBUILD)
   install(TARGETS rail_main rail_replay RUNTIME DESTINATION bin)
   install(DIRECTORY configs/ DESTINATION configs)
   install(DIRECTORY policies/ DESTINATION policies)
+  install(FILES
+    examples/simulink/rail-demo.ini
+    examples/simulink/rvdlab_external_demo.slx
+    examples/simulink/run_rvdlab_simulink_demo.m
+    examples/simulink/RvdLabExternalIO.m
+    examples/simulink/RvdLabHillDynamics.m
+    DESTINATION examples/simulink)
   if(RVD_SIMULATION_ONLY)
     set(RVD_RUNTIME_SIMULATION_ONLY true)
   else()
