@@ -19,6 +19,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any, Iterator
 
+from .axis_sources import load_axis_sources
 from .experiments import finish_node_record, new_experiment_dir, node_archive_environment
 from .project import Project, ProjectError, load_project
 from .remote import AXES, Bridge, RemoteError, connect, remote_override
@@ -29,9 +30,10 @@ HOST = "127.0.0.1"
 class ExternalBridge(Bridge):
     """Use the same node lease and measurements with an absolute setpoint deadline."""
 
+    external = True
     feedback: dict[str, Any] | None = None
 
-    def acquire(self, period_s: float = 1.0, timeout_s: float = 1.5) -> None:
+    def acquire(self, period_s: float = 1.0, timeout_s: float | None = None) -> None:
         if self.node.capabilities().get("setpoint_watchdog_deadline") is not True:
             raise RemoteError("update the rail node before using external control: it lacks setpoint watchdog support")
         super().acquire(period_s=period_s, timeout_s=timeout_s)
@@ -49,43 +51,24 @@ class ExternalBridge(Bridge):
         if len(words) != 9 or words[0] != "SEND_UNTIL":
             return "ERR unknown external bridge request"
         try:
-            return self._send_until([float(word) for word in words[2:]])
+            return self._send(int(words[1]), [float(word) for word in words[2:8]], float(words[8]))
         except (ValueError, RuntimeError) as error:
             self.on_fault()
             return f"ERR {error}".replace("\n", " ")
 
-    def _send_until(self, values: list[float]) -> str:
-        if self.stop_event.is_set():
-            return "ACK 1"
+    def _dispatch_parameters(self, targets: dict[str, float], velocity: dict[str, float],
+                             remaining: float | None) -> tuple[dict[str, float], dict[str, float]]:
         feedback, self.feedback = self.feedback, None
         if feedback is None:
             raise RemoteError("a fresh encoder sample is required before each setpoint")
-        if not all(math.isfinite(value) for value in values) or not values[-1] > 0:
-            raise RemoteError("the external bridge needs a finite setpoint and positive sample deadline")
-        target = dict(zip(AXES, values[:3]))
-        speeds = dict(zip(AXES, map(abs, values[3:6])))
-        for axis, speed in speeds.items():
-            capability = self.axes[axis]
-            if speed == 0 and capability["min_speed"] > 0:
-                # The node protocol has no zero-speed setpoint. Permit a
-                # quantized hold only when the previous target was also reached.
-                position = feedback["position"][axis]
-                previous = feedback["target"].get(axis, position)
-                same_count = capability["resolution"] / 4
-                if max(abs(target[axis] - position), abs(previous - position)) <= same_count:
-                    speeds[axis] = capability["min_speed"]
-                else:
-                    raise RemoteError(f"{axis} cannot use zero speed before reaching its target")
+        if remaining is None or not math.isfinite(remaining) or remaining <= 0:
+            raise RemoteError("the external bridge needs a positive sample deadline")
+        speeds, _ = super()._dispatch_parameters(targets, velocity, remaining)
         sample = feedback["sensors"]["encoders"]["sample_time"]
-        lease = self.node.lease
-        if lease is None:
-            return "ACK 1"
         # Applying a late command is unsafe. Give the next tick its own
         # bounded renewal window without relaxing this command's deadline.
-        watchdog = feedback["server_time"] + lease["timeout_s"]
-        self.node.setpoint(target, speeds, deadline=sample + values[-1], sample_time=sample,
-                           watchdog_deadline=watchdog)
-        return f"ACK {int(self.stop_event.is_set())}"
+        watchdog = feedback["server_time"] + self.node.lease["timeout_s"]
+        return speeds, {"deadline": sample + remaining, "sample_time": sample, "watchdog_deadline": watchdog}
 
 
 def _preflight(project: Project, args: argparse.Namespace) -> None:
@@ -98,6 +81,8 @@ def _preflight(project: Project, args: argparse.Namespace) -> None:
     if project.profile.simulation.fast or project.profile.simulation.open_loop:
         raise ProjectError("external control requires real-time closed-loop execution")
     if args.node is None:
+        if load_axis_sources(project.profile.files, explicit=project.axis_sources_path).path is not None:
+            raise ProjectError("axis sources require --node; use a simulator node to exercise a reduced-axis layout")
         return
     if not args.node.is_file():
         raise ProjectError(f"connection file does not exist: {args.node}")
@@ -251,8 +236,10 @@ def _start_runtime(project: Project, args: argparse.Namespace, controls: ExitSta
         command.extend(("--config", str(file)))
     if args.node is not None:
         node = controls.enter_context(connect(args.node))
+        sources = load_axis_sources(project.profile.files, explicit=project.axis_sources_path)
         bridge = ExternalBridge(node, log=lambda message: print(message, file=sys.stderr),
-                                on_fault=bridge_fault.set)
+                                on_fault=bridge_fault.set, sources=sources, rail_config=project.profile.rail,
+                                timing=project.profile.node_timing)
         # ExitStack closes the bridge (and its logs) before sealing its record.
         controls.callback(lambda: finish_node_record(experiment_dir, bridge.describe()) if experiment_dir.is_dir() else None)
         controls.callback(bridge.close)
@@ -261,7 +248,7 @@ def _start_runtime(project: Project, args: argparse.Namespace, controls: ExitSta
         bridge.start()
         temporary = Path(controls.enter_context(tempfile.TemporaryDirectory(prefix="rvdlab-external-")))
         override = temporary / "node.ini"
-        override.write_text(remote_override(args.max_steps), encoding="utf-8")
+        override.write_text(remote_override(args.max_steps, bridge.timing), encoding="utf-8")
         command.extend(("--config", str(override), "--bridge", str(bridge.port)))
     command.extend(("--external-port", str(runtime_port), "--experiment-dir", str(experiment_dir),
                     "--max-steps", str(args.max_steps)))
@@ -312,6 +299,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--experiments", type=Path, help="directory for experiment records")
     parser.add_argument("--profiles", type=Path, help="directory for RVDLAB rail profiles")
     parser.add_argument("--node", type=Path, help="explicitly use the rail node in this connection.json")
+    parser.add_argument("--axis-sources", type=Path, help="experiment axis-source JSON for a rail node")
     args = parser.parse_args(argv)
     if not 1 <= args.max_steps <= 2**31 - 1:
         parser.error("--max-steps must be a positive 32-bit signed integer")
@@ -323,7 +311,8 @@ def main(argv: list[str]) -> int:
         args.node = args.node.expanduser().resolve()
     configs = [path.expanduser().resolve() for path in args.config] if args.config else None
     try:
-        project = load_project(args.root, configs, args.experiments, args.profiles)
+        project = load_project(args.root, configs, args.experiments, args.profiles,
+                               external=True, bridged=args.node is not None, axis_sources=args.axis_sources)
         _preflight(project, args)
         return _run(project, args)
     except KeyboardInterrupt:

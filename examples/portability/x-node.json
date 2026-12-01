@@ -1,0 +1,7 @@
+{
+  "driver": "simulator",
+  "poll_s": 0.05,
+  "axes": {
+    "x": {"minimum": 0, "maximum": 20, "start": 18, "max_speed": 0.5, "acceleration": 0.5, "tolerance": 0.001}
+  }
+}

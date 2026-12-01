@@ -79,6 +79,7 @@ class Profile:
     controller: ControllerConfig = field(default_factory=ControllerConfig)
     simulation: SimulationConfig = field(default_factory=SimulationConfig)
     experiment_dir: str | None = None
+    node_timing: dict[str, float] = field(default_factory=dict)
 
 
 def _number(text: str) -> float:
@@ -153,7 +154,10 @@ def _apply(profile: Profile, key: str, value: str, *, snapshot: bool) -> None:
     if key in _RAIL_TRIPLES:
         setattr(rail, _RAIL_TRIPLES[key], _triple(value))
     elif key in _RAIL_NUMBERS:
-        setattr(rail, _RAIL_NUMBERS[key], _number(value))
+        name, number = _RAIL_NUMBERS[key], _number(value)
+        setattr(rail, name, number)
+        if name in {"clock_skew_s", "communication_timeout_s", "measurement_late_s"}:
+            profile.node_timing[name] = number
     elif key == "rail.compensate_latency":
         rail.compensate_latency = _boolean(value)
     elif key == "rail.command_mode":
@@ -232,9 +236,11 @@ def apply_file(profile: Profile, path: Path, *, snapshot: bool = False) -> None:
     profile.files.append(path)
 
 
-def validate(profile: Profile) -> None:
+def validate(profile: Profile, *, external: bool = False, bridged: bool = False) -> None:
     r = profile.rail
-    if r.period_s != 1.0:
+    if not math.isfinite(r.period_s) or r.period_s <= 0:
+        raise ConfigError("control period must be finite and positive")
+    if not external and r.period_s != 1.0:
         raise ConfigError("PFCR artifact requires exactly 1 s control period")
     if sorted(r.axis) != [0, 1, 2]:
         raise ConfigError("mapping axes must be a permutation of 0,1,2")
@@ -249,17 +255,25 @@ def validate(profile: Profile) -> None:
             raise ConfigError("rail velocity and acceleration limits must be positive")
     if not 0 < r.lead_s <= 5:
         raise ConfigError("lead_s must be in (0, 5] s")
-    if not 0 <= r.tracking_gain_per_s * r.period_s <= 1:
+    if not math.isfinite(r.tracking_gain_per_s) or r.tracking_gain_per_s < 0:
+        raise ConfigError("tracking_gain_per_s must be finite and nonnegative")
+    if not external and r.tracking_gain_per_s * r.period_s > 1:
         raise ConfigError("tracking_gain_per_s must be in [0, 1/period_s]")
+    delay = profile.simulation.plc_delay_s
+    if not math.isfinite(delay) or delay < 0:
+        raise ConfigError("PLC delay must be finite and nonnegative")
+    if (not external or (not bridged and profile.simulation.mode == "plc")) and delay >= r.period_s:
+        raise ConfigError("PLC delay must be in [0, period_s)")
     if not r.sensor_disagreement_m > 0:
         raise ConfigError("sensor_disagreement_m must be positive")
 
 
-def load_profile(root: Path, files: list[Path] | None = None) -> Profile:
+def load_profile(root: Path, files: list[Path] | None = None, *, external: bool = False,
+                 bridged: bool = False) -> Profile:
     profile = Profile()
     for path in files or [root / name for name in DEFAULT_FILES]:
-        apply_file(profile, path)
-    validate(profile)
+        apply_file(profile, path, snapshot=external)
+    validate(profile, external=external, bridged=bridged)
     return profile
 
 

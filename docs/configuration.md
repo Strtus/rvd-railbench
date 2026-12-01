@@ -102,8 +102,9 @@ configurable. A seed reproduces noise within the same standard-library
 implementation; recorded-input replay avoids regenerating it.
 
 For hardware, select **rail node** in Autonomous Rendezvous. RVDLAB starts the
-bridge, acquires control and uses real time. It overrides `clock_skew_s` to
-0.1, `communication_timeout_s` to 0.8 and `measurement_late_s` to 0.5. A run starts
+bridge, acquires control and uses real time. The legacy bridge uses `clock_skew_s`
+0.1, `communication_timeout_s` 0.8 and `measurement_late_s` 0.5.
+[Explicit axis layouts](axis-sources.md) honor values declared in the selected INIs. A run starts
 at the measured position; **To start** moves the rail to the configured start
 first. **rail node, z simulated** moves X/Y and simulates Z in the bridge.
 The node speed floor and feedback path are described in
@@ -125,6 +126,7 @@ Each run creates a fresh `experiments/<UTC-id>/` directory, or the exact
 | `commands.jsonl` | One record per processed step with the proposed rail command, dispatch state, response, and failure detail |
 | `rail_node.json` | Per-axis execution and feedback sources, first feedback position, bridge configuration and the node's public profile and fingerprint when available |
 | `sensors.csv` | Node encoder samples and available independent mocap observations joined by frame ID |
+| `bridge_commands.csv` | Per-step requested values, axis-specific node targets and speeds, node acknowledgment and reported times |
 | `run_manifest.json` | Versioned SHA-256 inventory of the original checksum file, command diagnostics and recorded node sidecars |
 
 `rvdlab verify EXPERIMENT_DIR` checks both manifests offline. The command reports
@@ -138,8 +140,8 @@ a node simulator, physical encoder feedback, simulated axes, and unknown sources
 RVDLAB records the public profile snapshot advertised by the node, checks its fingerprint,
 and excludes network endpoints and credentials. An older node may omit this snapshot.
 Mocap samples in the sensor file retain their own frame and timing information.
-`sensor_recording` reports the number of completed sensor rows and a write error
-when capture stopped early. A matching file hash verifies the stored bytes.
+`sensor_recording` and `command_recording` report the number of completed rows and
+any write error for their respective sidecars. A matching file hash verifies the stored bytes.
 When using a standalone C++ bridge without a RVDLAB launcher, the node's configuration
 and actual axis sources are unknown to the runtime.
 

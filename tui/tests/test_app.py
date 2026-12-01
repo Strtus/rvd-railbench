@@ -100,7 +100,10 @@ async def test_manager_opens_external_run_telemetry_on_first_visit(tmp_path, pro
         assert "3.5 mm max" in summary
         assert "Safety interventions" not in summary
         assert sensors.query_one("#spark-track", Sparkline).data == pytest.approx([0.7, 3.5])
-        assert sensors.query_one("#spark-speed", VelocitySparkline).samples[0] == pytest.approx((.001, 0, 0))
+        speed_plot = sensors.query_one("#spark-speed", VelocitySparkline)
+        assert "Runtime rail feedback velocity XYZ" in text(sensors.query_one("#label-speed", Static))
+        assert "trajectory.csv" in str(speed_plot.tooltip) and "simulated or fixed" in str(speed_plot.tooltip)
+        assert speed_plot.samples[0] == pytest.approx((.001, 0, 0))
 
 
 async def test_unknown_command_is_reported(tmp_path, profiles):

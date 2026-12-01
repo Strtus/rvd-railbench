@@ -9,7 +9,7 @@ std::string validate_timestamps(const Measurement& m, const Measurement* previou
                                 const RailConfig& c);
 class SafetySupervisor {
  public:
-  explicit SafetySupervisor(const RailConfig& c) : config_(c) { validate(c); }
+  explicit SafetySupervisor(const RailConfig& c) : config_(c) { validate_rail(c); }
   RuntimeState state() const { return state_; }
   const std::string& reason() const { return reason_; }
   void transition(RuntimeState next);

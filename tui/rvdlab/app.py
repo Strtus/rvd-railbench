@@ -43,10 +43,11 @@ class RvdLabApp(App):
 
     def __init__(self, root: Path | None = None, configs: list[Path] | None = None,
                  experiments: Path | None = None, profiles: Path | None = None, node: Path | None = None,
-                 welcome: bool | None = None) -> None:
+                 welcome: bool | None = None, axis_sources: Path | None = None) -> None:
         super().__init__()
         self._sources = (root, configs, experiments, profiles)
-        self.project = load_project(root, configs, experiments, profiles)
+        self.axis_sources_path = axis_sources
+        self.project = load_project(root, configs, experiments, profiles, axis_sources=axis_sources)
         self.start_override: Vec3 | None = None
         self.node_path = connection_path(node)
         self._welcome = welcome
@@ -73,7 +74,7 @@ class RvdLabApp(App):
             self.toggle_class("rail-control-bright")
 
     def reload_project(self) -> None:
-        self.project = load_project(*self._sources)
+        self.project = load_project(*self._sources, axis_sources=self.axis_sources_path)
 
     def export_screenshot(self, *, title: str | None = None, simplify: bool = False) -> str:
         svg = super().export_screenshot(title=title, simplify=simplify)

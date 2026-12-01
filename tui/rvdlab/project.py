@@ -13,7 +13,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import DEFAULT_FILES, ConfigError, Profile, load_profile
+from .axis_sources import load_axis_sources
+from .config import DEFAULT_FILES, Profile, load_profile
 from .profiles import profile_path, read_active
 
 EXE = ".exe" if os.name == "nt" else ""
@@ -230,6 +231,7 @@ class Project:
     rail_profile: str | None = None  # active rail profile name
     explicit_configs: bool = False  # --config given: profiles are bypassed
     config_error: str | None = None
+    axis_sources_path: Path | None = None
 
     def relative(self, path: Path | None) -> str:
         if path is None:
@@ -253,7 +255,8 @@ def config_files(root: Path, profiles_dir: Path, configs: list[Path] | None) -> 
 
 
 def load_project(root: Path | None = None, configs: list[Path] | None = None,
-                 experiments: Path | None = None, profiles: Path | None = None) -> Project:
+                 experiments: Path | None = None, profiles: Path | None = None, *,
+                 external: bool = False, bridged: bool = False, axis_sources: Path | None = None) -> Project:
     base = find_root(root)
     if profiles is None and os.environ.get("RVDLAB_PROFILES"):
         profiles = Path(os.environ["RVDLAB_PROFILES"])
@@ -266,8 +269,9 @@ def load_project(root: Path | None = None, configs: list[Path] | None = None,
     profiles_dir = profiles.resolve()
     files, rail_profile = config_files(base, profiles_dir, configs)
     try:
-        profile, error = load_profile(base, files), None
-    except (ConfigError, OSError) as exc:
+        profile, error = load_profile(base, files, external=external, bridged=bridged), None
+        load_axis_sources(files, explicit=axis_sources)
+    except (ValueError, OSError) as exc:
         profile, error = Profile(), str(exc)
     return Project(
         root=base,
@@ -281,6 +285,7 @@ def load_project(root: Path | None = None, configs: list[Path] | None = None,
         rail_profile=rail_profile,
         explicit_configs=bool(configs),
         config_error=error,
+        axis_sources_path=axis_sources.expanduser().resolve() if axis_sources is not None else None,
     )
 
 

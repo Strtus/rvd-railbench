@@ -50,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="rail profile directory (default: $RVDLAB_PROFILES, else ~/.rvdlab or <root>/profiles)")
     parser.add_argument("--node", type=Path,
                         help="connection.json of a rail node (default: $RVDLAB_NODE, else ~/.rvdlab/node/)")
+    parser.add_argument("--axis-sources", type=Path, help="experiment axis-source JSON for a rail node")
     parser.add_argument("--check", action="store_true",
                         help="print the system status and exit; exit code 1 if the simulator or policy is not ready")
     parser.add_argument("--version", action="store_true", help="print versions and exit")
@@ -68,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
         from .project import ProjectError, load_project
 
         try:
-            project = load_project(args.root, configs, args.experiments, args.profiles)
+            project = load_project(args.root, configs, args.experiments, args.profiles, axis_sources=args.axis_sources)
         except ProjectError as error:
             print(error, file=sys.stderr)
             return 2
@@ -80,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     from .app import RvdLabApp
 
     RvdLabApp(root=args.root, configs=configs, experiments=args.experiments, profiles=args.profiles,
-              node=args.node, welcome=args.welcome).run()
+              node=args.node, welcome=args.welcome, axis_sources=args.axis_sources).run()
     return 0
 
 

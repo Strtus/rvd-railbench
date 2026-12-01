@@ -41,5 +41,7 @@ struct RailConfig {
 // Model of a validated configuration.
 const pfcr::ModelSpec& model_of(const RailConfig& config);
 
+void validate_rail(const RailConfig& config);
+// Includes the PFCR policy's immutable period and actuator model.
 void validate(const RailConfig& config);
 }  // namespace rvd
