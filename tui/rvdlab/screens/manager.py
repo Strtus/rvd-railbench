@@ -4,6 +4,7 @@ import asyncio
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 from rich.text import Text
 from textual import on, work
@@ -11,9 +12,9 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import DataTable, Footer, Static
+from textual.widgets import DataTable, Footer, Input, Static
 
-from ..experiments import ExperimentRecord, list_experiments
+from ..experiments import ExperimentRecord, list_experiments, recorded_policy_directory
 from .base import DIM, Page, heading
 
 COLUMNS = ("Experiment", "Started (UTC)", "Outcome", "Reason", "Steps", "Interventions", "Mode", "Clock", "Checksums")
@@ -33,6 +34,35 @@ class TextModal(ModalScreen):
             with VerticalScroll():
                 yield Static(Text(self._text, no_wrap=True))
             yield Static(Text("Esc to close", style=DIM))
+
+
+class LocatePolicyModal(ModalScreen[Path | None]):
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, root: Path, record: Path, reason: str) -> None:
+        super().__init__()
+        self._root, self._record, self._reason = root, record, reason
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm"):
+            yield Static(heading("Locate recorded policy"))
+            yield Static(Text(self._reason), id="policy-error")
+            yield Input(placeholder="Checkpoint directory or weights file", id="policy-path")
+            yield Static(Text("Enter to verify · Esc to cancel", style=DIM))
+
+    @on(Input.Submitted)
+    def submit_path(self, event: Input.Submitted) -> None:
+        if not event.value.strip():
+            return
+        try:
+            folder = recorded_policy_directory(self._root, self._record, Path(event.value.strip()))
+        except (OSError, ValueError) as error:
+            self.query_one("#policy-error", Static).update(Text(str(error)))
+            return
+        self.dismiss(folder)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class ManagerScreen(Page):
@@ -127,13 +157,22 @@ class ManagerScreen(Page):
         if self.project.build.rail_replay is None:
             self.status("rail_replay is not built")
             return
-        self.replay(record)
+        try:
+            model = recorded_policy_directory(self.project.root, record.path)
+        except FileNotFoundError as error:
+            self.app.push_screen(LocatePolicyModal(self.project.root, record.path, str(error)),
+                                 lambda folder: self.replay(record, folder) if folder is not None else None)
+            return
+        except (OSError, ValueError) as error:
+            self.status(str(error))
+            return
+        self.replay(record, model)
 
     @work(exclusive=True, group="replay")
-    async def replay(self, record: ExperimentRecord) -> None:
+    async def replay(self, record: ExperimentRecord, model: Path) -> None:
         self.status(f"{record.id}: replaying recorded controller inputs …")
         process = await asyncio.create_subprocess_exec(
-            str(self.project.build.rail_replay), str(record.path), str(self.project.policy.directory),
+            str(self.project.build.rail_replay), str(record.path), str(model),
             cwd=str(self.project.root), stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         output, _ = await process.communicate()

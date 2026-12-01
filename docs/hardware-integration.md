@@ -113,7 +113,8 @@ position and encoder fields. VRPN data is displayed separately and does not
 currently feed the PFCR control loop.
 
 The default bridge leases XYZ. For single-axis or planar rigs, declare a source
-for each coordinate. Fixed and simulated coordinates receive no node commands.
+for each coordinate. Both **To start** and the controller send targets only
+to the node-driven axes. Fixed and simulated coordinates receive no node commands.
 The legacy simulated-Z selector takes its initial Z from an existing encoder.
 An explicit source layout can start virtual axes from configured coordinates
 even when the device omits the corresponding encoders.

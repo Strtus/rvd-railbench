@@ -19,7 +19,7 @@ from textual.widgets import Button, Footer, Input, RichLog, Select, Sparkline, S
 from ..axis_sources import AXES, AxisSources, load_axis_sources
 from ..config import Vec3, envelope_violations, hill_to_rail, rail_to_hill, simulation_override
 from ..comparison import Comparison, coordinates
-from ..experiments import new_experiment_dir, read_experiment, simulation_command
+from ..experiments import new_experiment_dir, read_experiment, recorded_policy_directory, simulation_command
 from ..plot import FILTERED, HIGHLIGHT, NOMINAL, RAW, TRACE, PlotView, Trace, VelocitySparkline
 from ..project import ProjectError
 from ..remote import Bridge, connect, move, remote_override
@@ -562,12 +562,12 @@ class RendezvousScreen(Page):
         self.set_controls(False)
         self.render_status()
         self.notify(" ".join(self.outcome).strip(), title="Run finished")
-        if self.series.x and (directory / "configuration.ini").is_file():
+        if self.series.x and record is not None and not record.external_reference:
             self.comparison_busy = True
-            self.prepare_comparison(directory, self.project.policy.directory)
+            self.prepare_comparison(directory)
 
     @work(exclusive=True, group="comparison")
-    async def prepare_comparison(self, directory: Path, model: Path) -> None:
+    async def prepare_comparison(self, directory: Path) -> None:
         process = None
         status = self.query_one("#comparison-status", Static)
         status.update("Computing offline comparison ...")
@@ -575,6 +575,7 @@ class RendezvousScreen(Page):
             replay = self.project.build.rail_replay
             if replay is None:
                 raise RuntimeError("rail_replay is not built")
+            model = recorded_policy_directory(self.project.root, directory)
             parent = directory.parent / "comparisons"
             parent.mkdir(exist_ok=True)
             output = parent / directory.name

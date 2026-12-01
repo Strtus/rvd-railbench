@@ -173,7 +173,6 @@ class Bridge:
         self.sources = sources if sources is not None else AxisSources.legacy(simulated)
         self.simulated, self.fixed, self.real = self.sources.simulated, self.sources.fixed, self.sources.physical
         self.initial_positions = None if initial_positions is None else dict(initial_positions)
-        self.simulated_start: dict[str, float] = {}
         self.fixed_positions: dict[str, float] = {}
         self.rail_config = rail_config
         self.timing = dict(REMOTE_TIMING)
@@ -185,6 +184,7 @@ class Bridge:
         self.last_velocity: dict[str, float] = {}
         self.latest_state: dict[str, Any] = {}
         self.sim: dict[str, SimAxis] = {}
+        self.simulated_start: dict[str, float] = {}
         self.floor: dict[str, float] = {}
         self.stop_event = threading.Event()
         self.finished = threading.Event()

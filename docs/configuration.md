@@ -132,10 +132,17 @@ manifest; the runtime snapshot does not include the node's hardware profile.
 Keep the profile with the experiment's lab records.
 
 `trajectory.csv` is flushed each step. `--log FILE` (default
-`pfcr_rail_log.csv`) exports a compatibility copy when the run ends.
+`pfcr_rail_log.csv`) exports a compatibility copy after the runtime seals the
+experiment. A failed export produces a warning on stderr. The experiment
+directory retains its trajectory, checksums and original outcome.
 
 `rail_replay EXPERIMENT_DIR [MODEL_DIR]` verifies integrity and replays the
 recorded controller inputs, comparing actions/next states at 1e-9 and exact
 status/flags. It sends no hardware commands and does not reconstruct physical
 motion. Use the same backend/toolchain for exact replay. Initial-read failures
 have no controller inputs; incomplete runs without a manifest are rejected.
+
+The Experiment Manager and the automatic trajectory comparison select the
+checkpoint from the run's configuration and check its recorded artifact hashes
+when available. If the installation lacks matching weights, press **V** in
+the manager and enter the directory or weights file for that checkpoint.

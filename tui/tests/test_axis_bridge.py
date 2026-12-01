@@ -159,7 +159,10 @@ def test_legacy_speed_floor_records_the_actual_send_and_acknowledgment(tmp_path,
         bridge.acquire()
         bridge.record(tmp_path / "sensors.csv")
         reply = send(bridge, 0, "0.101 0.1 0.1 0.001 0 0")
-        assert reply == "ACK 0" if confirmed else reply.startswith("ERR")
+        if confirmed:
+            assert reply == "ACK 0"
+        else:
+            assert reply.startswith("ERR")
         assert node.commands[0][1]["x"] == pytest.approx(0.05)
     row, = csv_rows(tmp_path / "bridge_commands.csv")
     assert row["acknowledged"] == str(int(confirmed))
@@ -168,11 +171,14 @@ def test_legacy_speed_floor_records_the_actual_send_and_acknowledgment(tmp_path,
     assert float(row["sent_speed_x"]) == pytest.approx(0.05)
 
 
-def test_unknown_backend_does_not_produce_physical_evidence(tmp_path):
-    node = CaptureNode("x", backend="custom-future-backend")
+@pytest.mark.parametrize(("backend", "evidence"), [("custom-future-backend", "unknown"), ("modbus", "physical")])
+def test_execution_evidence_is_scoped_to_the_reported_backend(tmp_path, backend, evidence):
+    node = CaptureNode("x", backend=backend)
     with closing(Bridge(node, sources=sources(tmp_path))) as bridge:
         bridge.acquire()
-        assert bridge.describe()["axis_evidence"]["x"] == "unknown"
+        description = bridge.describe()
+        assert description["axis_evidence"]["x"] == evidence
+        assert description["evidence_basis"] == "reported_node_backend"
 
 
 @pytest.mark.parametrize("bridge_class", [Bridge, ExternalBridge])
