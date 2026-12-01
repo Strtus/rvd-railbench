@@ -1,0 +1,38 @@
+{
+  "experiment": "Interrupted 500 mm ground approach",
+  "date": "2026-11-21",
+  "original_schedule_continuously_completed": false,
+  "segments": [
+    {
+      "id": "first",
+      "status": "aborted",
+      "motion_frames": 970,
+      "t0_elapsed_s": 0.0,
+      "scored_through_s": 36.159325449960306
+    },
+    {
+      "id": "continuation",
+      "status": "complete",
+      "motion_frames": 2278,
+      "t0_elapsed_s": 217.47090754995588,
+      "scored_through_s": 85.51853647329568
+    }
+  ],
+  "original_duration_s": 120.0,
+  "interruption_s": 181.31158209999558,
+  "motion_frames": 3248,
+  "terminal_hold_frames": 29,
+  "same_time_position_rms_mm": 108.92431999267028,
+  "original_path_distance_rms_mm": 6.728228778128421,
+  "settled_endpoint_error_mm": 5.199632088555175,
+  "settled_endpoint_xyz_mm": [
+    494.99242485928374,
+    -5.607871371019087,
+    -1.3999979080966
+  ],
+  "original_goal_xyz_mm": [
+    500.0,
+    -5.58861199049,
+    0.0
+  ]
+}

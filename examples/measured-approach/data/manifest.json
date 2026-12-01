@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "title": "Interrupted 500 mm ground approach",
+  "acquisition_date_utc": "2026-11-21",
+  "hardware": "XY motion of one XYZ rail with a three-axis gimbal; node position feedback and two VRPN rigid bodies.",
+  "clocks": {
+    "node": "All *_s time coordinates in the sample and command CSVs, except source_elapsed_s and age_s, use the segment's node time origin. Encoder t_s is its sample time. Mocap t_s is its node receipt time. The two segments shared the same node clock instance.",
+    "camera": "source_elapsed_s uses the camera source clock relative to the first retained optical source stamp in the first segment. The optical error score uses the node receipt clock.",
+    "commands": "sent_s was estimated by the client on the node clock; received_s and applied_s were recorded at the node. An acknowledgment confirms application of a command at the node."
+  },
+  "selection": {
+    "mocap": "Keep the first valid snapshot for each (body, frame) in each segment with 0 <= age_s <= 0.2. World position (m), quaternion (x,y,z,w), source and receipt timing are copied from that snapshot.",
+    "encoders": "Keep the first snapshot per sequence in each segment with ok=true, a sample timestamp, and X and Y present; original units m for translations and rad for angles.",
+    "roles": {
+      "Target": "moving tool-plate rigid body; its optical origin is scored",
+      "Chaser": "fixed reference rigid body"
+    },
+    "baseline": "First-segment Target samples satisfying baseline_start_s <= t_s < 0 define the shared mean optical origin.",
+    "motion": "Both windows include t_s = 0 and scored_through_s. No frames are inserted in the interruption.",
+    "hold": "terminal_hold_s gives first and last retained Target receipt times in the original settled window; include both endpoints."
+  },
+  "calibration": {
+    "frame": "M is the fixed Chaser reference frozen in calibration; W is the motion-capture world frame. T_W_Chaser_reference maps a column point in M (mm) into W (mm).",
+    "T_W_Chaser_reference": [
+      [
+        0.9999990760977615,
+        0.0012999638487896227,
+        0.0003973633295977526,
+        5123.253567165799
+      ],
+      [
+        -0.0012998819306530036,
+        0.9999991338643842,
+        -0.00020634303507329697,
+        -1369.540795220269
+      ],
+      [
+        -0.00039763122391326517,
+        0.0002058263190204567,
+        0.9999998997624633,
+        1096.5671601472077
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "rail_matrix_M_mm_per_node_mm": [
+      [
+        0.9610251361793807,
+        0.0007827874302398319,
+        -0.010396500254700177
+      ],
+      [
+        0.004378888319463016,
+        -0.9754735489280842,
+        0.009699726124858588
+      ],
+      [
+        0.004113042808200353,
+        0.012617243416236601,
+        0.9656231439471583
+      ]
+    ],
+    "basis_definition": "Columns in M: normalized node X, negated orthogonalized node Y (physical left), and the plane normal toward node +Z. Position errors are measured in physical mm; the calibration used short local moves.",
+    "basis_columns_in_M": [
+      [
+        0.9999804612789773,
+        -0.004500627073906908,
+        -0.00433836561683194
+      ],
+      [
+        0.004556387337582006,
+        0.9999060254400691,
+        0.012929795940915471
+      ],
+      [
+        0.004279765731160503,
+        -0.012949310583402035,
+        0.9999069951553999
+      ]
+    ]
+  },
+  "segments": [
+    {
+      "id": "first",
+      "status": "aborted",
+      "t0_elapsed_s": 0.0,
+      "duration_s": 120.0,
+      "scored_through_s": 36.159325449960306,
+      "baseline_start_s": -2.0,
+      "terminal_hold_s": null,
+      "offset_node_xy_mm": [
+        0.0,
+        0.0
+      ],
+      "start_node_xy_m": [
+        0.0,
+        -3.816e-05
+      ],
+      "command_period_s": 0.3,
+      "lookahead_s": 1.0,
+      "clock_min_rtt_s": 0.008827699988614768,
+      "held_axes_at_start": [
+        "pitch",
+        "roll",
+        "yaw"
+      ],
+      "counts": {
+        "source_snapshots": 1060,
+        "mocap_rejected_snapshot_rows": {
+          "Target": 0,
+          "Chaser": 0
+        },
+        "mocap_unique_frames": {
+          "Target": 1059,
+          "Chaser": 1059
+        },
+        "encoder_unique_samples": 143,
+        "acknowledged_commands": 121
+      },
+      "termination": "No target count inside reference envelope and node horizon; scoring ends at the final acknowledged command."
+    },
+    {
+      "id": "continuation",
+      "status": "complete",
+      "t0_elapsed_s": 217.47090754995588,
+      "duration_s": 85.51853647329568,
+      "scored_through_s": 85.51853647329568,
+      "baseline_start_s": -2.0,
+      "terminal_hold_s": [
+        89.33026089996565,
+        90.31355840002652
+      ],
+      "offset_node_xy_mm": [
+        106.48259999999999,
+        -15.454799999999999
+      ],
+      "start_node_xy_m": [
+        0.1064826,
+        -0.01549296
+      ],
+      "command_period_s": 0.3,
+      "lookahead_s": 1.0,
+      "clock_min_rtt_s": 0.01626939998823218,
+      "held_axes_at_start": [
+        "pitch",
+        "roll",
+        "yaw"
+      ],
+      "counts": {
+        "source_snapshots": 2483,
+        "mocap_rejected_snapshot_rows": {
+          "Target": 0,
+          "Chaser": 0
+        },
+        "mocap_unique_frames": {
+          "Target": 2483,
+          "Chaser": 2483
+        },
+        "encoder_unique_samples": 346,
+        "acknowledged_commands": 298
+      },
+      "original_resume_phase_s": 36.48146352670431,
+      "resume_ramp_s": 4.0,
+      "settled_since_s": 85.65375609998591,
+      "end_s": 90.32326099998318
+    }
+  ],
+  "interruption_s": 181.31158209999558,
+  "reference_design": {
+    "source": "Horizontal projection of an offline spacecraft rendezvous simulation in Hill coordinates.",
+    "simulation_trajectory_sha256": "ead423537ec4733734aa2c8a3c7beec42364b49a51b264525a0b1033dad5fc60",
+    "simulation_duration_s": 365.0,
+    "scale_mm_per_sim_m": 5.613462790263741,
+    "mapping": "Horizontal Hill XY projection; Z held. Rail +X advances toward the fixed target; for this planar mapping +Hill Y is rail left (+Y).",
+    "time_map": "Cubic interpolants of source positions (t=1..365 s; t=0 repeats first vertex), composed with one quintic smoothstep; zero velocity and acceleration at both ends.",
+    "original_reference_rate_hz": 50,
+    "original_reference_points": 6001
+  }
+}
