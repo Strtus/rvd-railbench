@@ -14,6 +14,8 @@ import pytest
 
 from conftest import ROOT
 from rvdlab.project import find_build
+from rvdlab.experiments import read_experiment
+from rvdlab.run_manifest import verify_run
 
 pytest.importorskip("rvd_railnode")
 from rvd_railnode.client import NodeClient, NodeError  # noqa: E402
@@ -172,6 +174,14 @@ def test_external_moves_and_releases_a_simulated_node(tmp_path, simulated_node):
         assert rail.snapshot()["control"] is None
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
         assert metadata["hardware"] is True
+        assert verify_run(directory).source == "node-bridge"
+        assert read_experiment(directory).node_source == "simulated axes"
+        manifest = json.loads((directory / "run_manifest.json").read_text(encoding="utf-8"))
+        assert {"rail_node.json", "sensors.csv", "commands.jsonl", "bridge_commands.csv"} <= set(manifest["files"])
+        provenance = json.loads((directory / "rail_node.json").read_text(encoding="utf-8"))
+        assert provenance["command_recording"] == {"rows_written": 2, "write_error": None}
+        assert provenance["node_backend"] == "simulator"
+        assert provenance["axis_evidence"] == dict.fromkeys("xyz", "simulated")
         with (directory / "trajectory.csv").open(newline="", encoding="utf-8") as stream:
             rows = list(csv.DictReader(stream))
         assert rows[0]["status"] == "RUN"
@@ -179,6 +189,10 @@ def test_external_moves_and_releases_a_simulated_node(tmp_path, simulated_node):
         assert float(rows[0]["nx"]) == pytest.approx(0.8)
         assert float(rows[0]["tx"]) == pytest.approx(1.02)
         assert float(rows[0]["tvx"]) == pytest.approx(0.025)
+        (directory / "run_manifest.json").unlink()
+        assert not read_experiment(directory).complete
+        with pytest.raises(ValueError, match="unsealed"):
+            verify_run(directory)
 
 
 @requires_runtime

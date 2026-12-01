@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <string>
 
+#include "rvd/exchange_progress.hpp"
+
 namespace rvd {
 // One request and one reply per tick, over a loopback TCP connection.
 class ExternalPeer {
@@ -17,6 +19,7 @@ class ExternalPeer {
   bool exchange(const std::string& request, std::string& reply,
                 std::chrono::steady_clock::time_point deadline);
   Failure failure() const { return failure_; }
+  ExchangeProgress progress() const { return progress_; }
   void notify(const std::string& line) noexcept;
 
  private:
@@ -27,5 +30,6 @@ class ExternalPeer {
   bool connected_ = false;
   bool winsock_ = false;
   Failure failure_ = Failure::None;
+  ExchangeProgress progress_ = ExchangeProgress::NotAttempted;
 };
 }  // namespace rvd

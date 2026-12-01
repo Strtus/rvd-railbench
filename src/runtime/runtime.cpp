@@ -76,6 +76,7 @@ int run(const Options& opt) {
       !safety.measurement(m0, nullptr, io->now_s(), io->now_s(), nullptr, io->stop_requested())) {
     experiment.event(io->now_s(), "fault", safety.reason());
     io->hold();
+    experiment.command_step(-1, m0.frame_id, nullptr, nullptr, safety.reason(), m0.read_error);
     if (std::fclose(log_owner.release()) != 0) throw std::runtime_error("telemetry close failed");
     safety.transition(RuntimeState::Stopped);
     experiment.event(io->now_s(), "state", "STOPPED");
@@ -198,6 +199,7 @@ int run(const Options& opt) {
     }
     const double t_ctrl_end = io->now_s();
 
+    const bool have_intent = ok;
     Command cmd;
     cmd.k = k;
     cmd.t_tick = t_tick;
@@ -242,12 +244,15 @@ int run(const Options& opt) {
       reason = safety.reason();
     }
     CommandAck ack;
+    const bool dispatched = ok;
     if (ok && (!safety.communication(io->send_target(cmd, ack), true) ||
                !safety.acknowledgment(ack, io->now_s(), cmd.t_arrive, false))) {
       ok = false;
       reason = safety.reason();
     }
     if (!ok) io->hold();
+    experiment.command_step(k, m.frame_id, have_intent ? &cmd : nullptr, dispatched ? &ack : nullptr, reason,
+                            m.read_error);
 
     const char* status =
         ok ? "RUN"

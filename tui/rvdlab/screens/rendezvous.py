@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import math
 import os
 import tempfile
@@ -19,7 +18,8 @@ from textual.widgets import Button, Footer, Input, RichLog, Select, Sparkline, S
 from ..axis_sources import AXES, AxisSources, load_axis_sources
 from ..config import Vec3, envelope_violations, hill_to_rail, rail_to_hill, simulation_override
 from ..comparison import Comparison, coordinates
-from ..experiments import new_experiment_dir, read_experiment, recorded_policy_directory, simulation_command
+from ..experiments import (finish_node_record, new_experiment_dir, node_archive_environment,
+                           read_experiment, recorded_policy_directory, simulation_command)
 from ..plot import FILTERED, HIGHLIGHT, NOMINAL, RAW, TRACE, PlotView, Trace, VelocitySparkline
 from ..project import ProjectError
 from ..remote import Bridge, connect, move, remote_override
@@ -484,6 +484,7 @@ class RendezvousScreen(Page):
         try:
             self.process = await asyncio.create_subprocess_exec(
                 *args, cwd=str(self.project.root), stdin=asyncio.subprocess.DEVNULL,
+                env=node_archive_environment() if self.bridge is not None else None,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             assert self.process.stdout is not None
             async for raw in self.process.stdout:
@@ -497,6 +498,7 @@ class RendezvousScreen(Page):
         except asyncio.CancelledError:
             if self.process is not None and self.process.returncode is None:
                 self.process.terminate()
+                await self.process.wait()
             if not self.stop_requested:
                 self.mark_control_fault()
             raise
@@ -510,7 +512,10 @@ class RendezvousScreen(Page):
                 bridge, self.bridge = self.bridge, None
                 await asyncio.to_thread(bridge.close)
                 if directory.is_dir():
-                    (directory / "rail_node.json").write_text(json.dumps(bridge.describe(), indent=1) + "\n")
+                    try:
+                        await asyncio.to_thread(finish_node_record, directory, bridge.describe())
+                    except (OSError, ValueError) as error:
+                        log.write(f"Experiment archive incomplete: {error}")
         self.finish(directory, code)
 
     def mark_control_fault(self) -> None:

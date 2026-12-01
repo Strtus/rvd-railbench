@@ -24,7 +24,7 @@ The source is maintained in **RVD-RailBench** (`rvd-railbench`). The included PF
 ## What you can do
 
 - **Develop without a rig.** Run local simulations with ideal, bounded-motion, or PLC-style plant models, configurable noise and delay, and fault injection.
-- **Drive a run from Simulink.** Stream position and velocity references through the external control mode, with the runtime handling rail mapping, motion supervision, and experiment records. See [the simulated example](docs/external-control.md).
+- **Drive a run from Simulink.** Stream position and velocity references through the external control mode, with the runtime handling rail mapping, motion supervision, and experiment records. See [the Simulink guide](https://github.com/Strtus/rvd-railbench/blob/main/docs/external-control.md) or [the v0.7.5 example](https://github.com/Strtus/rvd-railbench/tree/v0.7.5/examples/simulink).
 - **Operate a shared testbed.** Use an authenticated hardware node to manage device access, stream controller targets, and execute waypoint tasks.
 - **Run experiments from the terminal.** Configure rail geometry and coordinate mapping, position the platform, launch rendezvous runs, and inspect telemetry in RVDLAB. The rendezvous interface shows signed X/Y/Z components of the Hill model velocity, plus rail encoder and relative motion-capture velocities when sensor data is available.
 - **Keep an inspectable experiment record.** Save resolved settings, controller inputs, trajectories, events, model hashes, and build metadata; verify recorded controller behavior offline.
@@ -42,11 +42,27 @@ rvdlab --check
 rvdlab
 ```
 
-`rvdlab --check` runs a short local simulation without probing hardware. The package includes the C++ runtime binaries, the reference policy, default configurations, the terminal interface, and `rail-node`. The `node` extra supplies the cryptography dependency used for the node's TLS identity.
-
-Run `rvdlab update` to upgrade a pip-installed release in its current Python environment.
+`rvdlab --check` checks that the local simulator starts and that the policy and configuration are available. The package includes the C++ runtime binaries, the reference policy, default configurations, the terminal interface, and `rail-node`. The `node` extra supplies the cryptography dependency used for the node's TLS identity.
 
 In the interface, configure a rail profile in **Rail Setup**, then choose a local simulation in **Autonomous Rendezvous**. A physical platform is optional for this workflow.
+
+### First experiment
+
+With a checkout or wheel built from this revision, run the built-in approach in simulation and verify the recorded controller outputs:
+
+```bash
+rvdlab demo first-experiment
+```
+
+Choose a new directory. The command prints the result and record path. The zero-noise reference run reaches the simulator's `DOCKED / CONTACT` condition and passes controller replay. To try your own Simulink model, export the matching example to a new directory:
+
+```bash
+rvdlab example simulink my-simulink-example
+```
+
+Open that directory in MATLAB with Simulink and run `[out, experimentDir] = run_rvdlab_simulink_demo;`. The sample runs 17 steps and writes an experiment record. For the published v0.7.5 release, the example is included in the [Windows and Linux release archives](https://github.com/Strtus/rvd-railbench/releases/tag/v0.7.5); open `examples/simulink` after extracting the archive.
+
+Run `rvdlab update` to upgrade a pip-installed release in its current Python environment.
 
 The GitHub `main` branch can include changes not yet available on PyPI; use a source checkout for unreleased changes. Available installation and build options are documented in the [development guide](https://github.com/Strtus/rvd-railbench/blob/main/docs/development.md).
 
@@ -131,11 +147,13 @@ An experiment directory preserves the inputs needed to inspect what happened and
 | `initial_state.csv`, `controller.csv` | Full-precision initial state, controller inputs, expected outputs, and flags. |
 | `events.jsonl`, `summary.json` | State transitions, faults, outcome, step count, and intervention counts. |
 | `checksums.sha256` | Completion-time integrity manifest for the runtime records. |
-| `rail_node.json` | Additional node-run context recorded by RVDLAB, including simulated axes and bridge speed floors. |
+| `commands.jsonl` | Per-step command intent, dispatch, acknowledgments and fault details. |
+| `rail_node.json`, `sensors.csv` | Per-axis sources, a public configuration snapshot when available, encoder samples and optional mocap observations. |
+| `run_manifest.json` | SHA-256 inventory covering runtime checksums, diagnostic records and available node files. |
 
 `rail_replay` verifies the record and feeds the saved inputs back through the controller without issuing hardware commands. It compares numerical outputs and status flags; exact replay requires the same backend and toolchain. It does not reconstruct the physical motion of the testbed.
 
-For hardware experiments, archive the node profile with the laboratory record. The runtime snapshot does not contain that profile, and `rail_node.json` is outside the C++ checksum manifest. Bridge runs are marked `hardware: true` even when connected to a simulated node, so retain the actual node configuration and label mixed real/simulated-axis runs explicitly.
+Run `rvdlab verify EXPERIMENT_DIR` to check a local or external-controller record offline. It reports the more limited coverage of older records. On node runs, inspect each axis's execution and feedback source in `rail_node.json` before classifying a result as physically measured. The legacy `hardware: true` flag identifies a bridge connection, including connections to a node simulator.
 
 ## Connect your laboratory
 

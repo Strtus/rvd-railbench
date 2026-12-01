@@ -7,9 +7,13 @@ local rail simulation or the existing rail-node connection.
 
 ## Run the simulated example
 
-Build the runtime with the [source presets](development.md#build-from-source).
-Use a Python interpreter with the RVDLAB dependencies installed. The example was tested with MATLAB
-R2026a and Simulink. In MATLAB, change the current folder to the example directory, examples/simulink. Then run the following command.
+With a wheel built from this revision, run this command in the Python environment where you installed RVDLAB. Choose a new directory for your editable copy:
+
+```bash
+rvdlab example simulink my-simulink-example
+```
+
+In MATLAB with Simulink, change the current folder to the exported directory. If MATLAB uses another Python, set `RVDLAB_DEMO_PYTHON` to the full interpreter path printed by the export command, using `setenv('RVDLAB_DEMO_PYTHON', '...')`. Run:
 
 ```matlab
 [out, experimentDir] = run_rvdlab_simulink_demo;
@@ -24,9 +28,7 @@ Simulink model. It outputs a 3-element Hill position in metres and takes a
 6-element reference vector containing position in metres followed by signed
 velocity in metres per second.
 
-The script uses the current checkout's Python modules and compiled runtime.
-If MATLAB needs a different Python interpreter, set the `RVDLAB_DEMO_PYTHON`
-environment variable to that interpreter's full path before running the example.
+For the [v0.7.5 Windows or Linux archive](https://github.com/Strtus/rvd-railbench/releases/tag/v0.7.5), extract the complete archive and open `examples/simulink` in MATLAB. The archive includes prebuilt executables. For a source checkout, build the runtime with the [source presets](development.md#build-from-source) first. In both layouts the launcher uses that tree's modules and runtime; use a Python environment with the RVDLAB dependencies installed. The example was tested with MATLAB R2026a and Simulink.
 
 ## Start an external session
 
@@ -103,9 +105,11 @@ achieved sample intervals in the run record. The built-in PFCR policy runs at
 
 The [Experiment Manager](../README.md#experiment-records-and-replay) lists external sessions
 with built-in controller runs. `trajectory.csv` records measured positions,
-references, actual command positions and speeds in rail units, tracking error,
+references, mapped command positions and speeds in rail units, tracking error,
 timing, and status. `controller.csv` carries the Hill-coordinate measurements and
-external references. `metadata.json`, `configuration.ini`, `events.jsonl`,
-`summary.json`, and `checksums.sha256` capture context and run integrity. The logs support
-trajectory and tracking-error comparison across runs. PFCR replay is limited
-to its built-in controller.
+external references. Inspect `commands.jsonl` for dispatch and acknowledgment
+before counting a command. On node runs, `rail_node.json` reports the per-axis
+source, and `sensors.csv` holds encoder and available optical data.
+Use `rvdlab verify EXPERIMENT_DIR` to verify the archive, including the node
+records when present. These records support trajectory and tracking-error
+comparison across runs. Numerical controller-output replay is available for PFCR.

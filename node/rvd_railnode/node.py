@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import queue
 import secrets
@@ -14,6 +15,7 @@ from typing import Any, Callable
 from . import __version__
 from .backend import InterlockError
 from .profile import Axis
+from .provenance import profile_digest, profile_snapshot
 
 PROTOCOL = "rail-node/1"
 MAX_WAYPOINTS = 1000
@@ -102,6 +104,9 @@ class Node:
         self.clock = clock
         self.on_event = on_event
         self.axes: dict[str, Axis] = backend.axes
+        self._public_profile = (profile_snapshot(backend.profile)
+                                if backend.name in ("modbus", "simulator") and hasattr(backend, "profile") else None)
+        self._profile_sha256 = profile_digest(self._public_profile) if self._public_profile is not None else None
         self.held = frozenset(n for n, a in self.axes.items() if a.hold)
         self.instance_id = uuid.uuid4().hex
         self.lock = threading.Lock()
@@ -192,6 +197,8 @@ class Node:
             "version": __version__,
             "instance_id": self.instance_id,
             "backend": self.backend.name,
+            "node_profile": copy.deepcopy(self._public_profile),
+            "node_profile_sha256": self._profile_sha256,
             "hardware_connected": bool(self.backend.connected),
             "motion_enabled": bool(self.backend.allow_motion),
             "axes": {n: a.describe() for n, a in self.axes.items()},

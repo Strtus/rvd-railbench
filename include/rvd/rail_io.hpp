@@ -1,5 +1,8 @@
 #pragma once
+#include <string>
+
 #include "pfcr/pfcr_controller.hpp"
+#include "rvd/exchange_progress.hpp"
 #include "rvd/time.hpp"
 
 namespace rvd {
@@ -17,6 +20,7 @@ struct Measurement {
   Synchronization synchronization = Synchronization::Unknown;
   double timestamp_uncertainty_s = kNoStamp;
   long long frame_id = -1;
+  std::string read_error;
 };
 
 struct Command {
@@ -34,6 +38,9 @@ struct CommandAck {
   double t_user3 = kNoStamp;
   double t_user4 = kNoStamp;
   double plc_raw_stamp = kNoStamp;  // PLC clock, logged only
+  ExchangeProgress bridge_progress = ExchangeProgress::NotAttempted;
+  const char* response = nullptr;  // Simulator decision or bridge reply, never a claim about physical motion.
+  std::string error;
 };
 
 class RailIO {

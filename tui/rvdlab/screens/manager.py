@@ -100,15 +100,15 @@ class ManagerScreen(Page):
         table.clear()
         for r in self.records:
             clock = "virtual" if r.clock.startswith("virtual") else ("real time" if r.clock else "–")
-            mode = r.mode
+            mode = r.node_source or r.mode
             if r.external_reference:
-                source = "bridge" if r.hardware else r.mode
-                mode = f"external / {source}" if source else "external"
+                mode = f"external / {mode}" if mode else "external"
+            checksum_status = ("sealed" if r.requires_manifest else "runtime only") if r.complete else "incomplete"
             table.add_row(
                 r.id, r.started.replace("T", " ")[:19], r.outcome, r.reason or "–",
                 "–" if r.steps is None else str(r.steps),
                 "–" if r.interventions is None else str(r.interventions),
-                mode or "–", clock, "ok" if r.complete else "–", key=r.id)
+                mode or "–", clock, checksum_status, key=r.id)
         self.query_one("#manager-context", Static).update(Text(
             f"{p.relative(p.experiments_dir)} · {len(self.records)} experiments · Enter opens telemetry", style=DIM))
         self.status("" if self.records else "No experiments yet. Run one from Autonomous Rendezvous.")

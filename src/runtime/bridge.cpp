@@ -58,9 +58,10 @@ bool number(const std::string& word, double& value) {
   value = std::strtod(word.c_str(), &end);
   return end != word.c_str() && *end == '\0';
 }
-void report(const std::string& reply) {
+std::string report(const std::string& reply) {
   const auto text = reply.rfind("ERR ", 0) == 0 ? reply.substr(4) : "unexpected reply: " + reply;
   std::fprintf(stderr, "rail node: %s\n", text.c_str());
+  return text;
 }
 }  // namespace
 
@@ -114,35 +115,59 @@ void BridgeRailIO::disconnect() noexcept {
   winsock_ = false;
 }
 
-bool BridgeRailIO::exchange(const std::string& request, std::string& reply, double due) {
+bool BridgeRailIO::exchange(const std::string& request, std::string& reply, ExchangeProgress& progress,
+                            std::string& error, double due) {
   if (external_peer_) {
     const double limit = now_s() + external_timeout_s_;
-    return external_peer_->exchange(request, reply, at(has(due) ? std::min(due, limit) : limit));
+    const bool ok = external_peer_->exchange(request, reply, at(has(due) ? std::min(due, limit) : limit));
+    progress = external_peer_->progress();
+    if (!ok) {
+      switch (external_peer_->failure()) {
+        case ExternalPeer::Failure::Timeout:
+          error = "bridge exchange deadline expired";
+          break;
+        case ExternalPeer::Failure::Protocol:
+          error = "invalid bridge protocol";
+          break;
+        default:
+          error = "bridge disconnected";
+      }
+    }
+    return ok;
   }
-  if (!connected_) return false;
+  if (!connected_) {
+    error = "bridge is disconnected";
+    return false;
+  }
   const Native s = static_cast<Native>(socket_);
   const std::string line = request + "\n";
   std::size_t sent = 0;
   while (sent < line.size()) {
+    progress = ExchangeProgress::WriteAttempted;
     const auto n = ::send(s, line.data() + sent, static_cast<int>(line.size() - sent), 0);
     if (n <= 0) {
+      error = "bridge request write failed";
       close_native(s);
       connected_ = false;
       return false;
     }
     sent += static_cast<std::size_t>(n);
   }
+  progress = ExchangeProgress::RequestWritten;
   for (;;) {
     const auto end = buffer_.find('\n');
     if (end != std::string::npos) {
       reply = buffer_.substr(0, end);
       buffer_.erase(0, end + 1);
       if (!reply.empty() && reply.back() == '\r') reply.pop_back();
+      progress = ExchangeProgress::ReplyReceived;
       return true;
     }
     char chunk[512];
     const auto n = ::recv(s, chunk, static_cast<int>(sizeof chunk), 0);
     if (n <= 0 || buffer_.size() > kMaxLine) {
+      error = n == 0 ? "bridge closed before a complete reply"
+                     : (n < 0 ? "bridge reply read failed" : "bridge reply too long");
       close_native(s);
       connected_ = false;
       return false;
@@ -153,7 +178,8 @@ bool BridgeRailIO::exchange(const std::string& request, std::string& reply, doub
 
 bool BridgeRailIO::read_measurement(Measurement& m) {
   std::string reply;
-  if (!exchange("READ", reply)) return false;
+  ExchangeProgress progress{};
+  if (!exchange("READ", reply, progress, m.read_error)) return false;
   const double received = now_s();
   const auto words = split(reply);
   double v[10] = {};
@@ -164,7 +190,7 @@ bool BridgeRailIO::read_measurement(Measurement& m) {
          v[8] <= 9007199254740991.0 && std::trunc(v[8]) == v[8] && (v[9] == 0 || v[9] == 1);
   }
   if (!ok) {
-    report(reply);
+    m.read_error = report(reply);
     return false;
   }
   stop_ = stop_ || v[9] != 0;
@@ -191,24 +217,29 @@ bool BridgeRailIO::send_target(const Command& c, CommandAck& ack) {
   std::string reply;
   if (external_peer_) {
     const double observation_budget = c.t_arrive - external_sample_upper_s_;
-    if (!has(observation_budget) || observation_budget <= 0) return false;
+    if (!has(observation_budget) || observation_budget <= 0) {
+      ack.error = "observation deadline expired before bridge write";
+      return false;
+    }
     std::ostringstream request;
     request.imbue(std::locale::classic());
     request << std::setprecision(17) << "SEND_UNTIL " << c.k;
     for (double v : c.rail_target) request << ' ' << v;
     for (double v : c.rail_velocity) request << ' ' << v;
     request << ' ' << observation_budget;
-    if (!exchange(request.str(), reply, c.t_arrive)) return false;
-  } else if (!exchange(line, reply)) {
+    if (!exchange(request.str(), reply, ack.bridge_progress, ack.error, c.t_arrive)) return false;
+  } else if (!exchange(line, reply, ack.bridge_progress, ack.error)) {
     return false;
   }
   const auto words = split(reply);
   double flag = 0;
-  if (words.size() != 2 || words[0] != "ACK" || !number(words[1], flag)) {
-    report(reply);
+  if (words.size() != 2 || words[0] != "ACK" || !number(words[1], flag) || (flag != 0 && flag != 1)) {
+    ack.response = reply.rfind("ERR ", 0) == 0 ? "bridge_error" : "unexpected_reply";
+    ack.error = report(reply);
     return false;
   }
   ack.t_plc_ack = now_s();
+  ack.response = flag == 0 ? "bridge_ack" : "bridge_stop";
   stop_ = stop_ || flag != 0;
   return true;
 }
@@ -216,7 +247,9 @@ bool BridgeRailIO::send_target(const Command& c, CommandAck& ack) {
 void BridgeRailIO::hold() noexcept {
   try {
     std::string reply;
-    exchange("HOLD", reply);
+    std::string error;
+    ExchangeProgress progress{};
+    exchange("HOLD", reply, progress, error);
   } catch (...) {
   }
 }

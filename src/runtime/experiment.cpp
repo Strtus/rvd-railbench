@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <iomanip>
 #include <sstream>
@@ -53,7 +54,9 @@ std::ofstream open(const std::filesystem::path& path) {
   return out;
 }
 }  // namespace
-Experiment::Experiment(const Options& o) : external_(o.external_port > 0) {
+Experiment::Experiment(const Options& o) : external_(o.external_port > 0), bridge_(o.bridge_port > 0) {
+  const char* writer = std::getenv("RVDLAB_NODE_ARCHIVE_WRITER");
+  launcher_manifest_ = bridge_ && writer && std::string(writer) == "launcher";
   directory_ = o.experiment_dir.empty() ? std::filesystem::path("experiments") / utc(true)
                                         : std::filesystem::path(o.experiment_dir);
   // Atomic ownership of a new directory: never overwrite an existing experiment.
@@ -81,7 +84,9 @@ Experiment::Experiment(const Options& o) : external_(o.external_port > 0) {
   metadata << "{\n  \"schema_version\": 1,\n  \"experiment_id\": " << quote(directory_.filename().string())
            << ",\n  \"started_utc\": " << quote(utc(false))
            << ",\n  \"controller\": " << quote(external_ ? "external-reference" : "pfcr-dqp")
-           << ",\n  \"controller_version\": \"1\"";
+           << ",\n  \"controller_version\": \"1\""
+           << ",\n  \"run_manifest_required\": true,\n  \"run_manifest_writer\": "
+           << quote(launcher_manifest_ ? "launcher" : "runtime");
   if (external_) {
     metadata << ",\n  \"backend\": \"external\",\n  \"external_name\": " << quote(o.external_name);
   } else {
@@ -112,6 +117,7 @@ Experiment::Experiment(const Options& o) : external_(o.external_port > 0) {
   else
     inputs_ << "k,t_acquired,hx,hy,hz,a0,a1,a2,n0,n1,n2,n3,n4,n5,backup,intervened,status,reason\n";
   events_ = open(directory_ / "events.jsonl");
+  commands_ = open(directory_ / "commands.jsonl");
   event(0, "state", "INITIALIZING");
 }
 Experiment::~Experiment() {
@@ -156,8 +162,56 @@ void Experiment::event(double time, const std::string& type, const std::string& 
           << ",\"reason\":" << quote(reason) << "}\n";
   events_.flush();
 }
+void Experiment::command_step(int k, long long frame_id, const Command* intent, const CommandAck* dispatch,
+                              const std::string& reason, const std::string& read_error) {
+  auto vector = [&](const Vec3* v) {
+    if (!v) {
+      commands_ << "null";
+      return;
+    }
+    commands_ << '[';
+    for (std::size_t i = 0; i < v->size(); ++i) {
+      if (i) commands_ << ',';
+      if (has((*v)[i]))
+        commands_ << (*v)[i];
+      else
+        commands_ << "null";
+    }
+    commands_ << ']';
+  };
+  commands_ << "{\"k\":" << k << ",\"frame_id\":" << (frame_id < 0 ? "null" : std::to_string(frame_id))
+            << ",\"controller\":" << quote(external_ ? "external-reference" : "pfcr-dqp") << ",\"target_m\":";
+  vector(intent ? &intent->rail_target : nullptr);
+  commands_ << ",\"velocity_m_s\":";
+  vector(intent ? &intent->rail_velocity : nullptr);
+  commands_ << ",\"dispatch_called\":" << (dispatch ? "true" : "false") << ",\"bridge_progress\":";
+  // This is the local socket boundary. No reply can certify motion of an axis.
+  const char* progress = "not_attempted";
+  if (dispatch) {
+    switch (dispatch->bridge_progress) {
+      case ExchangeProgress::WriteAttempted:
+        progress = "write_attempted";
+        break;
+      case ExchangeProgress::RequestWritten:
+        progress = "request_written";
+        break;
+      case ExchangeProgress::ReplyReceived:
+        progress = "reply_received";
+        break;
+      default:
+        break;
+    }
+  }
+  const auto& error = dispatch && !dispatch->error.empty() ? dispatch->error : read_error;
+  commands_ << quote(progress)
+            << ",\"response\":" << (dispatch && dispatch->response ? quote(dispatch->response) : "null")
+            << ",\"reason\":" << (reason.empty() ? "null" : quote(reason))
+            << ",\"detail\":" << (error.empty() ? "null" : quote(error)) << "}\n";
+  commands_.flush();
+}
 void Experiment::finish(const std::string& outcome, const std::string& reason, int code) {
   if (finished_) return;
+  commands_.close();
   inputs_ << "#complete," << steps_ << '\n';
   inputs_.close();
   event(kNoStamp, "outcome", reason);
@@ -177,6 +231,17 @@ void Experiment::finish(const std::string& outcome, const std::string& reason, i
       integrity << sha256_file((directory_ / name).string()) << "  " << name << '\n';
   integrity.close();
   std::filesystem::rename(directory_ / "checksums.sha256.tmp", directory_ / "checksums.sha256");
+  if (!launcher_manifest_) {
+    auto manifest = open(directory_ / "run_manifest.json.tmp");
+    manifest << "{\n  \"schema_version\": 1,\n  \"source\": "
+             << quote(bridge_ ? "node-bridge" : "local-simulator")
+             << ",\n  \"files\": {\n    \"checksums.sha256\": "
+             << quote(sha256_file((directory_ / "checksums.sha256").string()))
+             << ",\n    \"commands.jsonl\": " << quote(sha256_file((directory_ / "commands.jsonl").string()))
+             << "\n  }\n}\n";
+    manifest.close();
+    std::filesystem::rename(directory_ / "run_manifest.json.tmp", directory_ / "run_manifest.json");
+  }
   finished_ = true;
 }
 bool Experiment::export_trajectory(const std::string& destination) const {

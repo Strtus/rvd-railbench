@@ -128,6 +128,12 @@ def main(rail, replay, root):
         assert_outcome(summary, "FAULT", "EXTERNAL_PROTOCOL")
         _, summary, _ = run_case(rail, root, scratch / "speed", ["REF 0 0.45 -0.15 0 -1 0 0"])
         assert_outcome(summary, "FAULT", "RAIL_SPEED")
+        rejected = json.loads((scratch / "speed" / "commands.jsonl").read_text())
+        assert rejected["controller"] == "external-reference" and rejected["reason"] == "RAIL_SPEED", rejected
+        assert rejected["target_m"] is not None and rejected["dispatch_called"] is False, rejected
+        assert rejected["response"] is None and rejected["bridge_progress"] == "not_attempted", rejected
+        delivered = [json.loads(line) for line in (success / "commands.jsonl").read_text().splitlines()]
+        assert [row["response"] for row in delivered] == ["simulator_accepted", "simulator_accepted", None]
         _, summary, _ = run_case(rail, root, scratch / "acceleration", ["REF 0 0.45 -0.15 0 -0.30 0 0"])
         assert_outcome(summary, "FAULT", "RAIL_ACCELERATION")
         _, summary, _ = run_case(rail, root, scratch / "travel", ["REF 0 -0.5 -0.15 0 -0.10 0 0"])

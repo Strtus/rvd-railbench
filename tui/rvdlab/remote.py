@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import math
 import os
+import re
 import socket
 import threading
 import time
@@ -179,7 +181,6 @@ class Bridge:
         if self.sources.path is not None and timing:
             self.timing.update(timing)
         self.preflight_clock_rtt_s: float | None = None
-        self.node_backend = "unknown"
         self.period_s = 1.0
         self.last_velocity: dict[str, float] = {}
         self.latest_state: dict[str, Any] = {}
@@ -191,24 +192,34 @@ class Bridge:
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         self.axes: dict[str, Any] = {}
+        self.node_backend = "unknown"
+        self.node_version: str | None = None
+        self.node_profile: dict[str, Any] | None = None
+        self.node_profile_sha256: str | None = None
+        self.node_profile_status = "unavailable"
+        self.initial_position_m: dict[str, float] | None = None
         self.trackers: list[str] = []
         self.sensor_path: Path | None = None
         self.sensor_log: SensorLog | None = None
+        self.sensor_rows = 0
+        self.sensor_error: str | None = None
         self.command_path: Path | None = None
         self.command_log: CommandLog | None = None
+        self.command_rows = 0
+        self.command_error: str | None = None
         self._sensor_lock = threading.RLock()
         self._released = threading.Lock()
         self._thread = threading.Thread(target=self._serve, name="rvdlab-bridge", daemon=True)
 
     def acquire(self, period_s: float = 1.0, timeout_s: float | None = None) -> None:
         caps = self.node.capabilities()
+        self._capture_node(caps)
         if not caps["motion_enabled"]:
             raise RemoteError("the node is read-only; restart it with --allow-motion")
         frozen = [a for a in self.real if a not in caps["axes"] or not caps["axes"][a]["motion"]]
         if frozen:
             raise RemoteError(f"the node does not move {', '.join(frozen)}")
         self.axes = caps["axes"]
-        self.node_backend = caps.get("backend") or "unknown"
         self.trackers = list((caps.get("mocap") or {}).get("trackers", []))
         self.floor = self.sources.speed_floors(self.axes, external=self.external)
         supported_period = caps.get("period_s")
@@ -257,16 +268,56 @@ class Bridge:
         self.last_velocity = dict.fromkeys(self.real, 0.0)
         self.node.acquire("stream", self.real, period_s=period_s, timeout_s=timeout_s)
 
+    def _capture_node(self, caps: dict[str, Any]) -> None:
+        self.node_backend = caps.get("backend") if caps.get("backend") in ("modbus", "simulator") else "unknown"
+        version = caps.get("version")
+        version_format = r"\d+(?:\.\d+){1,3}(?:(?:a|b|rc|\.post|\.dev)\d+)?"
+        self.node_version = version if isinstance(version, str) and re.fullmatch(version_format, version) else None
+        self.node_profile = self.node_profile_sha256 = None
+        self.node_profile_status = "unavailable"
+        self.initial_position_m = None
+        snapshot, digest = caps.get("node_profile"), caps.get("node_profile_sha256")
+        if snapshot is None and digest is None:
+            return
+        try:
+            from rvd_railnode.provenance import verified_snapshot
+        except ImportError:  # Separate TUI installations can still have the older node client.
+            self.node_profile_status = "invalid"
+            return
+        if verified_snapshot(snapshot, digest, self.node_backend):
+            self.node_profile, self.node_profile_sha256 = copy.deepcopy(snapshot), digest
+            self.node_profile_status = "verified"
+        else:
+            self.node_profile_status = "invalid"
+
+    def _axis_provenance(self, axis: str) -> dict[str, str]:
+        if axis in self.simulated:
+            return {"execution": "simulated", "backend": "bridge-simulator", "feedback": "bridge-simulator"}
+        if axis in self.fixed:
+            return {"execution": "fixed", "backend": "fixed", "feedback": "constant"}
+        if self.node_profile_status != "invalid":
+            if self.node_backend == "simulator":
+                return {"execution": "simulated", "backend": "node-simulator", "feedback": "node-simulator"}
+            if self.node_backend == "modbus" and axis in self.axes:
+                return {"execution": "physical", "backend": "modbus", "feedback": "encoder"}
+        return {"execution": "unknown", "backend": "unknown", "feedback": "unknown"}
+
     def describe(self) -> dict[str, Any]:
-        backend_evidence = {"simulator": "simulated", "modbus": "physical"}.get(self.node_backend, "unknown")
         sources = self.sources.describe()
+        provenance = {axis: self._axis_provenance(axis) for axis in AXES}
         return {"axis_sources": sources, "node_backend": self.node_backend, "evidence_basis": "reported_node_backend",
                 "timing_s": self.timing.copy(), "preflight_clock_rtt_s": self.preflight_clock_rtt_s,
-                "axis_evidence": {a: backend_evidence if a in self.real else sources[a]["source"] for a in AXES},
+                "axis_evidence": {axis: details["execution"] for axis, details in provenance.items()},
                 "simulated_axes": list(self.simulated),
                 "simulated_start": dict(self.simulated_start),
                 "simulated_model": "commanded speed, stops at the target" if self.sim else None,
-                "speed_floor_m_s": self.floor}
+                "speed_floor_m_s": self.floor,
+                "node_version": self.node_version,
+                "node_profile": copy.deepcopy(self.node_profile), "node_profile_sha256": self.node_profile_sha256,
+                "node_profile_status": self.node_profile_status, "initial_position_m": copy.copy(self.initial_position_m),
+                "sensor_recording": {"rows_written": self.sensor_rows, "write_error": self.sensor_error},
+                "command_recording": {"rows_written": self.command_rows, "write_error": self.command_error},
+                "axis_provenance": provenance}
 
     def record(self, path: Path) -> None:
         """Opens the sensor log on the first READ, when rail_main has created the experiment directory."""
@@ -308,7 +359,9 @@ class Bridge:
                 if self.sensor_log is None:
                     self.sensor_log = SensorLog(self.sensor_path, self.trackers)
                 self.sensor_log.write(state)
+                self.sensor_rows += 1
             except Exception as exc:  # logging must never stop a run
+                self.sensor_error = type(exc).__name__
                 error = f"sensor log stopped: {exc}"
                 self.sensor_path = None
                 if self.sensor_log is not None:
@@ -327,8 +380,11 @@ class Bridge:
                 if log is not None:
                     try:
                         log.close()
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        if log is self.sensor_log:
+                            self.sensor_error = type(exc).__name__
+                        else:
+                            self.command_error = type(exc).__name__
             self.sensor_log = self.command_log = None
 
     def _record_command(self, step: int, status: str, detail: str, values: list[float],
@@ -340,7 +396,9 @@ class Bridge:
                 if self.command_log is None:
                     self.command_log = CommandLog(self.command_path)
                 self.command_log.write(step, status, detail, values, targets, speeds, ack)
+                self.command_rows += 1
             except (OSError, ValueError) as exc:
+                self.command_error = type(exc).__name__
                 self.command_path = None
                 self.log(f"command log stopped: {exc}")
 
@@ -408,6 +466,8 @@ class Bridge:
         here = {a: state["position"][a] for a in self.real}
         here.update(self.fixed_positions)
         here.update({a: axis.at(now) for a, axis in self.sim.items()})
+        if not stop and self.initial_position_m is None and all(math.isfinite(v) for v in here.values()):
+            self.initial_position_m = dict(here)
         position = " ".join(f"{here[a]:.9f}" for a in AXES)
         # The node clock may tick in 15.6 ms steps (Windows, Python < 3.13).
         uncertainty = rtt / 2 + BRIDGE_CLOCK_MARGIN_S
