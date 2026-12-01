@@ -1,0 +1,7 @@
+{
+  "axes": {
+    "x": {"source": "physical"},
+    "y": {"source": "simulated", "initial_m": 0.03},
+    "z": {"source": "simulated", "initial_m": -0.02}
+  }
+}

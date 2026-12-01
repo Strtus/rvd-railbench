@@ -1,5 +1,7 @@
 import csv
 import io
+import math
+from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
@@ -49,18 +51,43 @@ def test_encoder_speed_recovers_when_the_node_clock_advances():
 @pytest.mark.parametrize("bad", [
     {"t_encoder": ""}, {"t_encoder": "nan"}, {"t_encoder": "inf"},
     {"t_encoder": "40"}, {"t_encoder": "39"}, {"frame_id": "10"}, {"frame_id": "9"},
-    {"enc_x": ""}, {"enc_y": "nan"}, {"enc_z": "inf"}, {"enc_x": "invalid"},
 ])
-def test_encoder_speed_drops_invalid_samples_and_waits_for_a_new_pair(bad):
+def test_encoder_speed_drops_invalid_timing_and_waits_for_a_new_pair(bad):
     speed = EncoderSpeed()
     speed.extend([sample(9, 39, (0, 0, 0)), sample(10, 40, (0.01, 0, 0))])
     assert speed.value == pytest.approx(0.01)
     speed.extend([{**sample(11, 41, (0.02, 0, 0)), **bad}])
-    assert speed.value is None and speed.interval_s is None and speed.components is None
+    assert speed.value is None and speed.interval_s is None and speed.per_axis is None
     speed.extend([sample(12, 42, (0.03, 0, 0))])
     assert speed.value is None
     speed.extend([sample(13, 43, (0.05, 0, 0))])
     assert speed.value == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize("invalid", ["", "nan", "inf", "invalid"])
+def test_missing_axis_resumes_only_after_two_adjacent_valid_positions(invalid):
+    speed = EncoderSpeed()
+    speed.extend([sample(9, 39, (0, 0, 0)), sample(10, 40, (0.01, 0.02, 0.03))])
+    speed.extend([sample(11, 41, (0.02, invalid, 0.06))])
+    assert speed.per_axis == pytest.approx((0.01, None, 0.03))
+    assert speed.components is None and speed.value is None and speed.interval_s == 1.0
+    speed.extend([sample(12, 42, (0.03, 0.04, 0.09))])
+    assert speed.per_axis == pytest.approx((0.01, None, 0.03))
+    speed.extend([sample(13, 43, (0.04, 0.05, 0.12))])
+    assert speed.components == pytest.approx((0.01, 0.01, 0.03))
+    assert speed.value == pytest.approx(math.hypot(0.01, 0.01, 0.03))
+
+
+@pytest.mark.parametrize(("positions", "expected"), [
+    ((0.01, "", ""), (0.02, None, None)),
+    (("", 0.02, -0.03), (None, 0.04, -0.06)),
+])
+def test_partial_rig_reports_only_its_measured_components(positions, expected):
+    speed = EncoderSpeed()
+    zero = tuple(0 if p != "" else "" for p in positions)
+    speed.extend([sample(1, 10, zero), sample(2, 10.5, positions)])
+    assert speed.per_axis == pytest.approx(expected)
+    assert speed.interval_s == 0.5 and speed.components is None and speed.value is None
 
 
 def test_encoder_speed_never_substitutes_model_or_command_velocity():
@@ -155,3 +182,26 @@ async def test_rendezvous_does_not_present_simulated_encoders_as_actual_speed(tm
         text = status_text(screen)
         assert "Hill model" in text and "+0.2170 +0.0000 +0.0000" in text
         assert "Rail encoder" in text and "— (simulation)" in text
+
+
+async def test_rendezvous_shows_measured_axes_even_when_x_is_absent(tmp_path, profiles):
+    app = RvdLabApp(root=ROOT, experiments=tmp_path / "experiments", profiles=profiles)
+    async with app.run_test(size=(140, 55)) as pilot:
+        await app.push_screen("rendezvous")
+        await pilot.pause()
+        screen = app.screen
+        screen.bridge = SimpleNamespace(node_backend="simulator")
+        directory = tmp_path / "sparse-recording"
+        directory.mkdir()
+        screen.reset(directory)
+        append_samples(directory / "sensors.csv", [sample(10, 40, ("", 0.0, "")),
+                                                    sample(11, 40.5, ("", -0.003, ""))])
+        screen.consume([{"k": "1", "status": "RUN", "frame_id": "11"}])
+        text = status_text(screen)
+        encoder_line = next(line for line in text.splitlines() if "Rail encoder" in line)
+        assert "node sim" in encoder_line
+        assert encoder_line.split()[-3:] == ["—", "-0.0060", "—"]
+        assert "0.500 s" in text
+        screen.consume([{"k": "2", "status": "RUN", "frame_id": "12"}])
+        assert "no fresh encoders" in status_text(screen)
+        screen.bridge = None

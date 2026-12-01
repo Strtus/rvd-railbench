@@ -46,6 +46,17 @@ int main(int argc, char** argv) {
   for (const auto* name : {"rail", "pfcr_dqp", "simulation"})
     rvd::load_config(root + "/configs/" + name + ".ini", o);
   rvd::validate(o);
+  // External references use the selected plant; the real-node bridge bypasses a configured PLC simulator.
+  rvd::Options external;
+  external.external_port = 10001;
+  external.rail.period_s = .02;
+  rvd::validate(external);
+  external.plc = external.bounded = true;
+  rejects([&] { rvd::validate(external); });
+  external.bridge_port = 10002;
+  rvd::validate(external);
+  external.rail.period_s = 3;
+  rvd::validate(external);  // Arrive mode does not apply the lead controller's tracking gain.
   auto temp = std::filesystem::path("config-test.ini");
   {
     std::ofstream f(temp);

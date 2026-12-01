@@ -112,21 +112,30 @@ its sequence number. The bridge uses encoder positions for both the runtime
 position and encoder fields. VRPN data is displayed separately and does not
 currently feed the PFCR control loop.
 
-With Z simulated, both **To start** and the controller run request only X/Y.
-The bridge integrates Z at commanded speed until its target. Physical Z stays
-in place. The simulated axis starts
-at the node's reported Z position, so the node must still expose that position.
+The default bridge leases XYZ. For single-axis or planar rigs, declare a source
+for each coordinate. Both **To start** and the controller send targets only
+to the node-driven axes. Fixed and simulated coordinates receive no node commands.
+The legacy simulated-Z selector takes its initial Z from an existing encoder.
+An explicit source layout can start virtual axes from configured coordinates
+even when the device omits the corresponding encoders.
+[Run the X and XY examples](axis-sources.md).
 
-The bridge raises each real axis's speed magnitude to at least
-`max(0.1 * max_speed, min_speed)`. This addresses pulse-drive acceleration at
-low starting speeds; the current implementation applies it to every real axis
-in the bridge. Commands are then checked against the node profile.
+An explicit layout rejects a moving-axis request below the effective speed
+minimum. The legacy PFCR bridge applies a floor of
+`max(0.1 * max_speed, min_speed)` to each driven axis. The bridge checks the
+final speed and its signed change against the experiment limits. For every
+audited step, `bridge_commands.csv` lists requested and dispatched values,
+the acknowledgment status and any timing information the node returned.
 
 The line protocol is defined in `include/rvd/bridge.hpp`: `READ`, `SEND`, `HOLD`.
 `HOLD` releases the lease. Timestamp age is estimated from the node sample and
 half a clock-request round trip; uncertainty adds 16 ms for coarse Windows
-clocks. RVDLAB sets clock uncertainty tolerance to 0.1 s, communication timeout
-to 0.8 s, and measurement lateness to 0.5 s. `--fast` cannot be used with a bridge.
+clocks. The legacy bridge uses 0.1 s clock uncertainty tolerance, 0.8 s
+communication timeout and 0.5 s measurement lateness. Explicit axis layouts
+honor values declared in the selected INIs, falling back to these defaults.
+The node publishes its permitted periods and polling interval. The bridge
+checks the advertised range, watchdog and configured timing budget before
+arming. Runtime deadlines still apply to every sample and command.
 The bridge acknowledgment means the node completed the command call, not that
 the axis reached its target.
 

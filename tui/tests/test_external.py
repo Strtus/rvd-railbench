@@ -177,7 +177,9 @@ def test_external_moves_and_releases_a_simulated_node(tmp_path, simulated_node):
         assert verify_run(directory).source == "node-bridge"
         assert read_experiment(directory).node_source == "simulated axes"
         manifest = json.loads((directory / "run_manifest.json").read_text(encoding="utf-8"))
-        assert {"rail_node.json", "sensors.csv", "commands.jsonl"} <= set(manifest["files"])
+        assert {"rail_node.json", "sensors.csv", "commands.jsonl", "bridge_commands.csv"} <= set(manifest["files"])
+        provenance = json.loads((directory / "rail_node.json").read_text(encoding="utf-8"))
+        assert provenance["command_recording"] == {"rows_written": 2, "write_error": None}
         with (directory / "trajectory.csv").open(newline="", encoding="utf-8") as stream:
             rows = list(csv.DictReader(stream))
         assert rows[0]["status"] == "RUN"

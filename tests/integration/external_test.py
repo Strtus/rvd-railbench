@@ -12,7 +12,8 @@ import tempfile
 import time
 
 
-def run_case(rail, root, directory, replies, max_steps=2, disconnect=False, *, log=None, export_failed=False):
+def run_case(rail, root, directory, replies, max_steps=2, disconnect=False, *, extra_config=None,
+             log=None, export_failed=False):
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(8)
         command = [
@@ -20,6 +21,8 @@ def run_case(rail, root, directory, replies, max_steps=2, disconnect=False, *, l
             "--external-port", str(listener.getsockname()[1]), "--external-name", "test-controller",
             "--max-steps", str(max_steps), "--experiment-dir", str(directory),
         ]
+        if extra_config is not None:
+            command.extend(["--config", str(extra_config)])
         if log is not None:
             command.extend(["--log", str(log)])
         process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -88,6 +91,23 @@ def main(rail, replay, root):
         snapshot = subprocess.run([str(rail), "--config", str(success / "configuration.ini")],
                                   cwd=root, capture_output=True, text=True, timeout=8)
         assert snapshot.returncode == 2 and "--external-port" in snapshot.stderr, snapshot
+
+        half_second = scratch / "half-second.ini"
+        half_second.write_text("[controller]\nperiod_s = 0.5\n", encoding="utf-8")
+        half_run = scratch / "half-second"
+        _, summary, _ = run_case(
+            rail, root, half_run, ["REF 0 0.48 -0.15 0 -0.04 0 0", "REF 1 0.46 -0.15 0 -0.04 0 0"],
+            extra_config=half_second,
+        )
+        assert_outcome(summary, "COMPLETE", "MAX_STEPS")
+        with (half_run / "trajectory.csv").open(newline="", encoding="utf-8") as stream:
+            half_rows = list(csv.DictReader(stream))
+        assert len(half_rows) == 3 and half_rows[-1]["status"] == "COMPLETE", half_rows
+        for before, after in zip(half_rows, half_rows[1:]):
+            assert math.isclose(float(after["t_tick"]) - float(before["t_tick"]), 0.5, abs_tol=1e-8)
+        assert abs(float(half_rows[-1]["rail_x"]) - 0.004) < 0.001, half_rows
+        half_config = (half_run / "configuration.ini").read_text(encoding="utf-8")
+        assert "type = external-reference\nperiod_s = 0.5\n" in half_config, half_config
 
         if (success / "TRAJECTORY.csv").exists():
             alias = scratch / "ExternalAlias"
