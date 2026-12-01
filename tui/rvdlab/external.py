@@ -19,7 +19,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any, Iterator
 
-from .experiments import new_experiment_dir
+from .experiments import finish_node_record, new_experiment_dir, node_archive_environment
 from .project import Project, ProjectError, load_project
 from .remote import AXES, Bridge, RemoteError, connect, remote_override
 
@@ -253,6 +253,8 @@ def _start_runtime(project: Project, args: argparse.Namespace, controls: ExitSta
         node = controls.enter_context(connect(args.node))
         bridge = ExternalBridge(node, log=lambda message: print(message, file=sys.stderr),
                                 on_fault=bridge_fault.set)
+        # ExitStack closes the bridge (and its logs) before sealing its record.
+        controls.callback(lambda: finish_node_record(experiment_dir, bridge.describe()) if experiment_dir.is_dir() else None)
         controls.callback(bridge.close)
         bridge.acquire(period_s=project.profile.rail.period_s)
         bridge.record(experiment_dir / "sensors.csv")
@@ -269,7 +271,8 @@ def _start_runtime(project: Project, args: argparse.Namespace, controls: ExitSta
     # finish its experiment and release the node through its usual hold path.
     separate_group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
                       else {"start_new_session": True})
-    return subprocess.Popen(command, cwd=project.root, stdin=subprocess.DEVNULL, **separate_group)
+    return subprocess.Popen(command, cwd=project.root, stdin=subprocess.DEVNULL,
+                            env=node_archive_environment() if args.node is not None else None, **separate_group)
 
 
 def _run(project: Project, args: argparse.Namespace) -> int:

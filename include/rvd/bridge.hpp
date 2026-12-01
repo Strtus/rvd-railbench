@@ -25,7 +25,8 @@ class BridgeRailIO final : public RailIO {
   bool stop_requested() override { return stop_; }
 
  private:
-  bool exchange(const std::string& request, std::string& reply, double due = kNoStamp);
+  bool exchange(const std::string& request, std::string& reply, ExchangeProgress& progress,
+                std::string& error, double due = kNoStamp);
   void disconnect() noexcept;
   std::uintptr_t socket_ = 0;
   bool connected_ = false;

@@ -155,6 +155,7 @@ void ExternalPeer::disconnect() noexcept {
 }
 
 Failure ExternalPeer::send_line(const std::string& line, Clock::time_point deadline) {
+  progress_ = ExchangeProgress::NotAttempted;
   if (!connected_) return Failure::Disconnected;
   if (line.empty() || line.size() > kMaxLine || !printable(line)) return Failure::Protocol;
   const Native socket = static_cast<Native>(socket_);
@@ -168,11 +169,13 @@ Failure ExternalPeer::send_line(const std::string& line, Clock::time_point deadl
   while (sent < wire.size()) {
     const auto wait = wait_ready(socket, true, deadline);
     if (wait != Failure::None) return wait;
+    progress_ = ExchangeProgress::WriteAttempted;
     const auto count = ::send(socket, wire.data() + sent, static_cast<int>(wire.size() - sent), send_flags);
     if (count < 0 && retry_io()) continue;
     if (count <= 0) return Failure::Disconnected;
     sent += static_cast<std::size_t>(count);
   }
+  progress_ = ExchangeProgress::RequestWritten;
   return Failure::None;
 }
 
@@ -191,6 +194,7 @@ bool ExternalPeer::exchange(const std::string& request, std::string& reply, Cloc
       }
       const std::string_view chunk(buffer, static_cast<std::size_t>(count));
       const auto end = chunk.find('\n');
+      if (end != std::string_view::npos) progress_ = ExchangeProgress::ReplyReceived;
       reply.append(chunk.substr(0, end));
       if (reply.size() > kMaxLine + 1) {
         failure_ = Failure::Protocol;

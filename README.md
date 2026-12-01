@@ -131,11 +131,13 @@ An experiment directory preserves the inputs needed to inspect what happened and
 | `initial_state.csv`, `controller.csv` | Full-precision initial state, controller inputs, expected outputs, and flags. |
 | `events.jsonl`, `summary.json` | State transitions, faults, outcome, step count, and intervention counts. |
 | `checksums.sha256` | Completion-time integrity manifest for the runtime records. |
-| `rail_node.json` | Additional node-run context recorded by RVDLAB, including simulated axes and bridge speed floors. |
+| `commands.jsonl` | Per-step command intent, dispatch, acknowledgments and fault details. |
+| `rail_node.json`, `sensors.csv` | Per-axis sources, a public configuration snapshot when available, encoder samples and optional mocap observations. |
+| `run_manifest.json` | SHA-256 inventory covering runtime checksums, diagnostic records and available node files. |
 
 `rail_replay` verifies the record and feeds the saved inputs back through the controller without issuing hardware commands. It compares numerical outputs and status flags; exact replay requires the same backend and toolchain. It does not reconstruct the physical motion of the testbed.
 
-For hardware experiments, archive the node profile with the laboratory record. The runtime snapshot does not contain that profile, and `rail_node.json` is outside the C++ checksum manifest. Bridge runs are marked `hardware: true` even when connected to a simulated node, so retain the actual node configuration and label mixed real/simulated-axis runs explicitly.
+Run `rvdlab verify EXPERIMENT_DIR` to check a local or external-controller record offline. It reports the more limited coverage of older records. On node runs, inspect each axis's execution and feedback source in `rail_node.json` before classifying a result as physically measured. The legacy `hardware: true` flag identifies a bridge connection, including connections to a node simulator.
 
 ## Connect your laboratory
 

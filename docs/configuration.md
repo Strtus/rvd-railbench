@@ -122,13 +122,33 @@ Each run creates a fresh `experiments/<UTC-id>/` directory, or the exact
 | `initial_state.csv`, `controller.csv` | Full-precision initial state, controller inputs, expected outputs and flags |
 | `events.jsonl`, `summary.json` | Transitions, faults, outcome, exit code, steps and interventions |
 | `checksums.sha256` | Completion-time integrity manifest for the runtime records above |
-| `rail_node.json` | Added by RVDLAB after a node run: simulated axes/start/model and speed floors |
+| `commands.jsonl` | One record per processed step with the proposed rail command, dispatch state, response, and failure detail |
+| `rail_node.json` | Per-axis execution and feedback sources, first feedback position, bridge configuration and the node's public profile and fingerprint when available |
+| `sensors.csv` | Node encoder samples and available independent mocap observations joined by frame ID |
+| `run_manifest.json` | Versioned SHA-256 inventory of the original checksum file, command diagnostics and recorded node sidecars |
 
-Bridge runs set `metadata.json` to `hardware: true`, `rail: "bridge"`, including
-runs against a simulated node or with Z simulated. Check the node profile and
-`rail_node.json` for the actual setup. The latter is outside the C++ checksum
-manifest; the runtime snapshot does not include the node's hardware profile.
-Keep the profile with the experiment's lab records.
+`rvdlab verify EXPERIMENT_DIR` checks both manifests offline. The command reports
+`legacy-limited` coverage in human-readable form for older records that only contain the original
+runtime checksums. New records declare the requirement for a total manifest at startup.
+A missing total manifest on a new record indicates an unsealed run. Faulted runs may still
+have a complete archive. Checksums detect changes to files against the stored digests.
+
+The legacy `hardware` flag identifies use of the bridge. Use `rail_node.json` to distinguish
+a node simulator, physical encoder feedback, simulated axes, and unknown sources.
+RVDLAB records the public profile snapshot advertised by the node, checks its fingerprint,
+and excludes network endpoints and credentials. An older node may omit this snapshot.
+Mocap samples in the sensor file retain their own frame and timing information.
+`sensor_recording` reports the number of completed sensor rows and a write error
+when capture stopped early. A matching file hash verifies the stored bytes.
+When using a standalone C++ bridge without a RVDLAB launcher, the node's configuration
+and actual axis sources are unknown to the runtime.
+
+`controller.csv` records controller updates. `commands.jsonl` distinguishes a proposed
+command, a dispatch call, the progress of the local bridge exchange, and the received
+response. In particular, a written request with no reply has an unknown downstream result.
+A bridge acknowledgment confirms receipt at the software boundary. Displacement and
+terminal pose require feedback evidence. Inspect the first failed step's `reason` and
+`detail` along with sensor timestamps. A PFCR startup read failure uses step `-1`.
 
 `trajectory.csv` is flushed each step. `--log FILE` (default
 `pfcr_rail_log.csv`) exports a compatibility copy when the run ends.

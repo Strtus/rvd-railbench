@@ -24,6 +24,10 @@ def check(project) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["verify"]:
+        from .run_manifest import main as verify_main
+
+        return verify_main(argv[1:])
     if argv[:1] == ["external"]:
         from .external import main as external_main
 
@@ -34,8 +38,9 @@ def main(argv: list[str] | None = None) -> int:
         return update_main(argv[1:])
 
     parser = argparse.ArgumentParser(prog="rvdlab", description="Terminal interface for RVD-RailBench",
-                                     epilog="Use 'rvdlab update' to upgrade a pip installation, or "
-                                            "'rvdlab external --help' to connect an external controller.")
+                                     epilog="Use 'rvdlab update' to upgrade a pip installation, "
+                                            "'rvdlab external --help' to connect an external controller, "
+                                            "or 'rvdlab verify RUN_DIR' to check saved experiment files.")
     parser.add_argument("--root", type=Path, help="RVD-RailBench installation or checkout (default: detected)")
     parser.add_argument("--config", type=Path, action="append",
                         help="rail_main configuration file, applied in order; replaces configs/*.ini")

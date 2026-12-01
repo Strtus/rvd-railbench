@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import math
 import os
+import re
 import socket
 import threading
 import time
@@ -175,15 +177,24 @@ class Bridge:
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         self.axes: dict[str, Any] = {}
+        self.node_backend = "unknown"
+        self.node_version: str | None = None
+        self.node_profile: dict[str, Any] | None = None
+        self.node_profile_sha256: str | None = None
+        self.node_profile_status = "unavailable"
+        self.initial_position_m: dict[str, float] | None = None
         self.trackers: list[str] = []
         self.sensor_path: Path | None = None
         self.sensor_log: SensorLog | None = None
+        self.sensor_rows = 0
+        self.sensor_error: str | None = None
         self._sensor_lock = threading.RLock()
         self._released = threading.Lock()
         self._thread = threading.Thread(target=self._serve, name="rvdlab-bridge", daemon=True)
 
     def acquire(self, period_s: float = 1.0, timeout_s: float = 1.5) -> None:
         caps = self.node.capabilities()
+        self._capture_node(caps)
         if not caps["motion_enabled"]:
             raise RemoteError("the node is read-only; restart it with --allow-motion")
         frozen = [a for a in self.real if a not in caps["axes"] or not caps["axes"][a]["motion"]]
@@ -197,11 +208,50 @@ class Bridge:
             self.sim = {a: SimAxis(float(here[a]), now) for a in self.simulated}
         self.node.acquire("stream", self.real, period_s=period_s, timeout_s=timeout_s)
 
+    def _capture_node(self, caps: dict[str, Any]) -> None:
+        self.node_backend = caps.get("backend") if caps.get("backend") in ("modbus", "simulator") else "unknown"
+        version = caps.get("version")
+        version_format = r"\d+(?:\.\d+){1,3}(?:(?:a|b|rc|\.post|\.dev)\d+)?"
+        self.node_version = version if isinstance(version, str) and re.fullmatch(version_format, version) else None
+        self.node_profile = self.node_profile_sha256 = None
+        self.node_profile_status = "unavailable"
+        self.initial_position_m = None
+        snapshot, digest = caps.get("node_profile"), caps.get("node_profile_sha256")
+        if snapshot is None and digest is None:
+            return
+        try:
+            from rvd_railnode.provenance import verified_snapshot
+        except ImportError:  # Separate TUI installations can still have the older node client.
+            self.node_profile_status = "invalid"
+            return
+        if verified_snapshot(snapshot, digest, self.node_backend):
+            self.node_profile, self.node_profile_sha256 = copy.deepcopy(snapshot), digest
+            self.node_profile_status = "verified"
+        else:
+            self.node_profile_status = "invalid"
+
+    def _axis_provenance(self, axis: str) -> dict[str, str]:
+        if axis in self.simulated:
+            return {"execution": "simulated", "backend": "bridge-simulator", "feedback": "bridge-simulator"}
+        if axis in getattr(self, "fixed", ()):
+            return {"execution": "fixed", "backend": "fixed", "feedback": "constant"}
+        if self.node_profile_status != "invalid":
+            if self.node_backend == "simulator":
+                return {"execution": "simulated", "backend": "node-simulator", "feedback": "node-simulator"}
+            if self.node_backend == "modbus" and axis in self.axes:
+                return {"execution": "physical", "backend": "modbus", "feedback": "encoder"}
+        return {"execution": "unknown", "backend": "unknown", "feedback": "unknown"}
+
     def describe(self) -> dict[str, Any]:
         return {"simulated_axes": list(self.simulated),
                 "simulated_start": {a: s.position for a, s in self.sim.items()} if self.sim else {},
                 "simulated_model": "commanded speed, stops at the target" if self.sim else None,
-                "speed_floor_m_s": self.floor}
+                "speed_floor_m_s": self.floor,
+                "node_backend": self.node_backend, "node_version": self.node_version,
+                "node_profile": copy.deepcopy(self.node_profile), "node_profile_sha256": self.node_profile_sha256,
+                "node_profile_status": self.node_profile_status, "initial_position_m": copy.copy(self.initial_position_m),
+                "sensor_recording": {"rows_written": self.sensor_rows, "write_error": self.sensor_error},
+                "axis_provenance": {axis: self._axis_provenance(axis) for axis in AXES}}
 
     def record(self, path: Path) -> None:
         """Opens the sensor log on the first READ, when rail_main has created the experiment directory."""
@@ -242,7 +292,9 @@ class Bridge:
                 if self.sensor_log is None:
                     self.sensor_log = SensorLog(self.sensor_path, self.trackers)
                 self.sensor_log.write(state)
+                self.sensor_rows += 1
             except Exception as exc:  # logging must never stop a run
+                self.sensor_error = type(exc).__name__
                 error = f"sensor log stopped: {exc}"
                 self._close_log()
         if error is not None:
@@ -255,8 +307,8 @@ class Bridge:
             if log is not None:
                 try:
                     log.close()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    self.sensor_error = type(exc).__name__
 
     def _release(self) -> None:
         with self._released:
@@ -319,6 +371,8 @@ class Bridge:
         age = state["server_time"] - encoders["sample_time"] + rtt / 2
         now = time.monotonic()
         here = {a: self.sim[a].at(now) if a in self.sim else state["position"][a] for a in AXES}
+        if not stop and self.initial_position_m is None and all(math.isfinite(v) for v in here.values()):
+            self.initial_position_m = dict(here)
         position = " ".join(f"{here[a]:.9f}" for a in AXES)
         # The node clock may tick in 15.6 ms steps (Windows, Python < 3.13).
         return f"POS {position} {position} {age:.6f} {rtt / 2 + 0.016:.6f} {encoders['seq']} {int(stop)}"
