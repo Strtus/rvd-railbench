@@ -78,6 +78,8 @@ class UserStore:
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True  # headers and the short JSON body are separate writes
     server_version = f"rail-node/{__version__}"
     sys_version = ""
     server: NodeServer
@@ -91,20 +93,30 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
-    def _body(self) -> dict[str, Any]:
-        if self.headers.get("Transfer-Encoding"):
+    def _content_length(self) -> int:
+        if self.headers.get_all("Transfer-Encoding"):
             raise Rejected("chunked bodies are not accepted")
+        lengths = self.headers.get_all("Content-Length", ["0"])
+        if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal():
+            raise Rejected("invalid Content-Length")
         try:
-            size = int(self.headers.get("Content-Length", "0"))
+            return int(lengths[0])
         except ValueError:
             raise Rejected("invalid Content-Length") from None
+
+    def _body(self, size: int) -> dict[str, Any]:
         if not 0 < size <= MAX_BODY:
             raise Rejected(f"body must be 1..{MAX_BODY} bytes")
         try:
-            data = json.loads(self.rfile.read(size))
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise Rejected("incomplete request body")
+            data = json.loads(raw)
         except ValueError:
             raise Rejected("body must be JSON") from None
         if not isinstance(data, dict):
@@ -128,7 +140,10 @@ class Handler(BaseHTTPRequestHandler):
             if user is None:
                 raise Rejected("invalid token", 401)
             node = self.server.node
+            size = self._content_length()
             if self.command == "GET":
+                if size:
+                    raise Rejected("GET requests cannot have a body")
                 if path == "/v1/state":
                     result = node.snapshot(fresh=parse_qs(parts.query).get("fresh") == ["1"])
                 elif path == "/v1/capabilities":
@@ -138,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     raise Rejected("unknown endpoint", 404)
             else:
-                data = self._body()
+                data = self._body(size)
                 routes: dict[str, Callable[[str, dict[str, Any]], Any]] = {
                     "/v1/lease": node.acquire, "/v1/heartbeat": node.heartbeat, "/v1/release": node.release,
                     "/v1/setpoint": node.setpoint, "/v1/task": node.submit_task,
@@ -152,6 +167,9 @@ class Handler(BaseHTTPRequestHandler):
             status, result = exc.status, {"error": str(exc)}
         except Exception as exc:
             status, result = 500, {"error": f"internal error: {type(exc).__name__}: {exc}"}
+        if status >= 400:
+            # Authentication or framing may have failed before consuming the body.
+            self.close_connection = True
         if (self.command != "GET" and path not in QUIET) or status >= 400:
             self.server.audit(user=user, client=self.client_address[0], method=self.command, path=path,
                               status=status, error=result.get("error"))
@@ -162,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class NodeServer(ThreadingHTTPServer):
-    daemon_threads = True
+    daemon_threads = False  # server_close interrupts idle sockets and joins the RPC workers
     allow_reuse_address = os.name != "nt"  # on Windows SO_REUSEADDR would let a second node share the port
 
     def __init__(self, address: tuple[str, int], node: Node, users: UserStore, audit_path: Path | None = None,
@@ -171,6 +189,10 @@ class NodeServer(ThreadingHTTPServer):
         self.profile: dict[str, Any] = {}
         self.audit_path = Path(audit_path) if audit_path else None
         self._audit_lock = threading.Lock()
+        self._connection_lock = threading.Lock()
+        self._connections: set[socket.socket] = set()
+        self._accepted = 0
+        self._closing = False
         super().__init__(address, Handler)
 
     def server_bind(self) -> None:
@@ -178,22 +200,53 @@ class NodeServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
-    def finish_request(self, request: Any, client_address: Any) -> None:
-        request.settimeout(self.io_timeout_s)
-        if self.tls is None:
-            super().finish_request(request, client_address)
-            return
+    @property
+    def tcp_connections_accepted(self) -> int:
+        with self._connection_lock:
+            return self._accepted
+
+    def get_request(self) -> tuple[socket.socket, Any]:
+        connection, address = super().get_request()
         try:
-            connection = self.tls.wrap_socket(request, server_side=True)  # handshake in this worker thread
-        except OSError:
-            return
-        try:
-            self.RequestHandlerClass(connection, client_address, self)
-        finally:
+            connection.settimeout(self.io_timeout_s)
+            if self.tls is not None:
+                connection = self.tls.wrap_socket(connection, server_side=True, do_handshake_on_connect=False)
+            with self._connection_lock:
+                if self._closing:
+                    raise OSError("node server is closing")
+                self._accepted += 1
+                self._connections.add(connection)
+        except BaseException:
+            connection.close()
+            raise
+        return connection, address
+
+    def finish_request(self, request: socket.socket, client_address: Any) -> None:
+        if isinstance(request, ssl.SSLSocket):
+            request.do_handshake()  # one worker per accepted connection
+        super().finish_request(request, client_address)
+
+    def close_request(self, request: socket.socket) -> None:
+        with self._connection_lock:
+            self._connections.discard(request)
+        super().close_request(request)
+
+    def server_close(self) -> None:
+        with self._connection_lock:
+            self._closing = True
+            connections = tuple(self._connections)
+        for connection in connections:
             try:
-                connection.close()
+                connection.shutdown(socket.SHUT_RDWR)
             except OSError:
-                pass
+                pass  # its worker may already have closed the socket
+            if os.name == "nt":
+                # A Windows timed recv waits in select(), which shutdown alone does not
+                # interrupt. makefile() holds a socket reference until the handler exits.
+                descriptor = connection.detach()
+                if descriptor != -1:
+                    socket.close(descriptor)
+        super().server_close()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         pass  # a client that drops its connection is not a node error
@@ -308,7 +361,7 @@ def serve(config: NodeConfig, allow_motion: bool = False, out: Callable[[str], N
         pass
     finally:
         out("stopping")
-        node.close()
         server.server_close()
+        node.close()
         server.audit(event="stop", detail=node.fault or "clean shutdown")
     return 0

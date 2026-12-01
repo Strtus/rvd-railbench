@@ -246,6 +246,9 @@ def test_a_stop_reaches_the_node_at_once_and_rail_main_on_its_next_request(node)
     bridge.stop()
     assert rail.snapshot()["reason"] == "operator_stop:alice"
     assert pos(bridge.answer(["READ"]))[9] == 1
+    node_stop = bridge.describe()["node_stop"]
+    assert node_stop["reason"] == "operator_stop:alice" and node_stop["fault"] is None
+    assert node_stop["frame_id"] > 0
     assert bridge.answer("SEND 1 18.3 0.03 -0.02 0.2 0 0".split()) == "ACK 1"
     bridge.close()
 
