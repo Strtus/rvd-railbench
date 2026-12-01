@@ -112,8 +112,9 @@ its sequence number. The bridge uses encoder positions for both the runtime
 position and encoder fields. VRPN data is displayed separately and does not
 currently feed the PFCR control loop.
 
-With Z simulated, the bridge leases only X/Y and integrates Z at commanded
-speed until its target. Physical Z stays in place. The simulated axis starts
+With Z simulated, both **To start** and the controller run request only X/Y.
+The bridge integrates Z at commanded speed until its target. Physical Z stays
+in place. The simulated axis starts
 at the node's reported Z position, so the node must still expose that position.
 
 The bridge raises each real axis's speed magnitude to at least

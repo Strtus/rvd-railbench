@@ -231,8 +231,10 @@ def test_a_simulated_axis_stays_on_the_rail_and_moves_in_the_bridge(node):
     time.sleep(0.3)
     values = pos(bridge.answer(["READ"]))
     assert values[2] == pytest.approx(-0.02 + 0.01 * 0.3, abs=0.002) and values[5] == values[2]
+    assert bridge.answer("SEND 1 18.1 0.03 -0.01 0.1 0 0.01".split()) == "ACK 0"
     assert rail.snapshot()["position"]["z"] == pytest.approx(START[2])
     assert bridge.describe()["simulated_axes"] == ["z"]
+    assert bridge.describe()["simulated_start"] == {"z": START[2]}
     bridge.close()
 
 
@@ -460,8 +462,20 @@ async def test_a_run_with_z_simulated_leaves_the_rail_z_alone(node, tmp_path, pr
         screen = app.screen
         screen.query_one("#target", Select).value = "node-xy"
         screen.query_one("#max-steps", Input).value = "3"
+        screen.query_one("#start-x", Input).value = "18.01"
+        screen.query_one("#start-z", Input).value = "0.1"
         await pilot.pause()
         assert "z simulated" in str(screen.query_one("#run-context", Static).render())
+        screen.query_one("#to-start", Button).press()
+        await settle(pilot, lambda: type(app.screen).__name__ == "ConfirmModal")
+        confirmation = " ".join(shown(widget) for widget in app.screen.query(Static))
+        assert "x=18.0100 m" in confirmation and "z=" not in confirmation
+        await confirm(pilot, app)
+        await settle(pilot, lambda: (rail.snapshot().get("job") or {}).get("status") == "completed"
+                     and rail.snapshot()["control"] is None)
+        positioned_x = rail.snapshot()["position"]["x"]
+        assert positioned_x == pytest.approx(18.01, abs=0.001)
+        assert rail.snapshot()["position"]["z"] == pytest.approx(START[2])
         await pilot.press("f5")
         await confirm(pilot, app)
         await settle(pilot, lambda: app.has_class("rail-control-active"))
@@ -470,11 +484,12 @@ async def test_a_run_with_z_simulated_leaves_the_rail_z_alone(node, tmp_path, pr
         assert not app.has_class("rail-control-active")
         state = rail.snapshot()
         assert state["control"] is None and state["position"]["z"] == pytest.approx(START[2])
-        assert state["position"]["x"] != pytest.approx(START[0], abs=1e-6)
+        assert state["position"]["x"] != pytest.approx(positioned_x, abs=1e-6)
         note = json.loads(next((tmp_path / "experiments").glob("*/rail_node.json")).read_text())
         assert note["simulated_axes"] == ["z"] and set(note["speed_floor_m_s"]) == {"x", "y"}
         assert verify_run(screen.experiment).source == "node-bridge"
         assert note["initial_position_m"]["z"] == pytest.approx(START[2])
+        assert note["simulated_start"] == {"z": START[2]}
         with (screen.experiment / "sensors.csv").open(newline="") as stream:
             samples = list(csv.DictReader(stream))
         assert all(float(r["enc_z"]) == pytest.approx(START[2]) for r in samples)

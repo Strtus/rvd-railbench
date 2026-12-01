@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass
@@ -125,6 +126,35 @@ def new_experiment_dir(directory: Path) -> Path:
     # Same naming as rail_main's default experiment directory.
     now = datetime.now(timezone.utc)
     return directory / f"{now:%Y%m%dT%H%M%S}-{now.microsecond:06d}Z"
+
+
+def recorded_policy_directory(root: Path, run: Path, selected: Path | None = None) -> Path:
+    """Locate the checkpoint used in this run. The runtime also verifies its compiled artifact hashes."""
+    metadata = _json(run / "metadata.json")
+    snapshot = read_snapshot(run / "configuration.ini")
+    if snapshot is None:
+        raise ValueError("cannot read the recorded configuration.ini")
+    controller = snapshot.controller
+    if controller.type == EXTERNAL_CONTROLLER or metadata.get("controller") == EXTERNAL_CONTROLLER:
+        raise ValueError("external-reference experiments have no PFCR policy")
+    if metadata.get("model_id", controller.model_id) != controller.model_id:
+        raise ValueError("recorded model IDs differ between metadata.json and configuration.ini")
+    artifacts = {"pfcr_policy_weights.bin": metadata.get("weights_sha256")}
+    if controller.backend == "onnx":
+        artifacts["pfcr_policy.onnx"] = metadata.get("onnx_sha256")
+    if selected is not None:
+        selected = selected.expanduser()
+        candidates = [selected.parent if selected.name in artifacts and selected.is_file() else selected]
+    else:
+        candidates = [root / layout / controller.model_id for layout in ("policies", "model")]
+    for folder in candidates:
+        for name, digest in artifacts.items():
+            path = folder / name
+            if not path.is_file() or (digest and hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+                break
+        else:
+            return folder.resolve()
+    raise FileNotFoundError(f"No matching checkpoint for {controller.model_id}.")
 
 
 def simulation_command(project: Project, override: Path, experiment_dir: Path) -> list[str]:

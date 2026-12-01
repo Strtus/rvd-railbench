@@ -12,7 +12,7 @@ import tempfile
 import time
 
 
-def run_case(rail, root, directory, replies, max_steps=2, disconnect=False):
+def run_case(rail, root, directory, replies, max_steps=2, disconnect=False, *, log=None, export_failed=False):
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(8)
         command = [
@@ -20,6 +20,8 @@ def run_case(rail, root, directory, replies, max_steps=2, disconnect=False):
             "--external-port", str(listener.getsockname()[1]), "--external-name", "test-controller",
             "--max-steps", str(max_steps), "--experiment-dir", str(directory),
         ]
+        if log is not None:
+            command.extend(["--log", str(log)])
         process = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         states = []
         result = None
@@ -52,6 +54,7 @@ def run_case(rail, root, directory, replies, max_steps=2, disconnect=False):
     assert metadata["controller"] == "external-reference" and metadata["hardware"] is False, metadata
     assert metadata["external_name"] == "test-controller" and "weights_sha256" not in metadata, metadata
     assert summary["exit_code"] == process.returncode, (summary, output, errors)
+    assert ("cannot export compatibility CSV" in errors) == export_failed, errors
     assert summary["interventions"] is None, summary
     if result is not None and (result or summary["reason"] != "EXTERNAL_TIMEOUT"):
         assert result == f"END {summary['outcome']} {summary['reason']}", (result, summary, errors)
@@ -85,6 +88,16 @@ def main(rail, replay, root):
         snapshot = subprocess.run([str(rail), "--config", str(success / "configuration.ini")],
                                   cwd=root, capture_output=True, text=True, timeout=8)
         assert snapshot.returncode == 2 and "--external-port" in snapshot.stderr, snapshot
+
+        if (success / "TRAJECTORY.csv").exists():
+            alias = scratch / "ExternalAlias"
+            export_alias = scratch / "externalalias" / "TRAJECTORY.csv"
+            _, summary, _ = run_case(rail, root, alias, ["STOP 0"], log=export_alias)
+            assert_outcome(summary, "STOPPED", "CLIENT_STOP")
+            assert (alias / "trajectory.csv").stat().st_size > 0
+        _, summary, _ = run_case(rail, root, scratch / "failed-export", ["STOP 0"],
+                                 log=scratch / "missing" / "copy.csv", export_failed=True)
+        assert_outcome(summary, "STOPPED", "CLIENT_STOP")
 
         _, summary, _ = run_case(rail, root, scratch / "stop", ["STOP 0"])
         assert_outcome(summary, "STOPPED", "CLIENT_STOP")

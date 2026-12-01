@@ -257,11 +257,9 @@ int run_external(const Options& opt) {
   safety.transition(RuntimeState::Stopped);
   experiment.event(io->now_s(), "state", "STOPPED");
   csv.close();
-  if (!opt.log.empty() &&
-      std::filesystem::weakly_canonical(opt.log) != std::filesystem::weakly_canonical(path))
-    std::filesystem::copy_file(path, opt.log, std::filesystem::copy_options::overwrite_existing);
   experiment.finish(outcome, reason, exit_code);
   controller.notify("END " + outcome + ' ' + reason);
+  experiment.export_trajectory(opt.log);
   std::printf("external %s: %s (%s)\n", outcome.c_str(), reason.c_str(),
               experiment.directory().string().c_str());
   return exit_code;
