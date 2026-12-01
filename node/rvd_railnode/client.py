@@ -86,7 +86,11 @@ class NodeClient:
                         return json.load(reply)
                 except urllib.error.HTTPError as exc:
                     with exc:
-                        status, reason, raw = exc.code, exc.reason, exc.read()
+                        status, reason = exc.code, exc.reason
+                        try:
+                            raw = exc.read()
+                        except (OSError, HTTPException):
+                            raw = b""
             else:
                 status, reason, raw = self._exchange(method, path, data, headers, timeout or self.timeout_s)
             if 200 <= status < 300:
@@ -171,21 +175,19 @@ class NodeClient:
             body["timeout_s"] = timeout_s
         self.lease = self.request("POST", "/v1/lease", body, timeout=30)
         self.seq, self.heartbeat_error = 0, None
-        self._beat_stop.clear()
-        self._beat = threading.Thread(target=self._heartbeat, args=(heartbeat_s,), daemon=True,
+        self._beat_stop = threading.Event()
+        self._beat = threading.Thread(target=self._heartbeat, args=(heartbeat_s, self.lease, self._beat_stop), daemon=True,
                                       name="rail-node-heartbeat")
         self._beat.start()
         return self.lease
 
-    def _heartbeat(self, interval: float) -> None:
-        while not self._beat_stop.wait(interval):
-            lease = self.lease
-            if lease is None:
-                return
+    def _heartbeat(self, interval: float, lease: dict[str, Any], stopped: threading.Event) -> None:
+        while not stopped.wait(interval):
             try:
                 self.request("POST", "/v1/heartbeat", {"lease_id": lease["lease_id"]})
             except NodeError as exc:
-                self.heartbeat_error = exc
+                if not stopped.is_set() and self.lease is lease:
+                    self.heartbeat_error = exc
                 return
 
     def _require_lease(self) -> dict[str, Any]:
@@ -224,6 +226,8 @@ class NodeClient:
                 self.request("POST", "/v1/release", {"lease_id": lease["lease_id"]}, timeout=self.timeout_s)
             except NodeError:
                 pass  # If release is unreachable, the independent node watchdog still expires.
+            finally:
+                self._close_connections()
             raise
 
     def task(self, points: list[dict[str, Any]]) -> dict[str, Any]:
@@ -235,6 +239,7 @@ class NodeClient:
             return self.request("POST", "/v1/stop", {}, timeout=30)
         finally:
             self._end_lease()
+            self._close_connections()
 
     def reset(self) -> dict[str, Any]:
         return self.request("POST", "/v1/reset", {}, timeout=30)
@@ -245,6 +250,7 @@ class NodeClient:
     def release(self) -> None:
         lease = self.lease
         if lease is None:
+            self._close_connections()
             return
         self._end_lease()
         try:
@@ -263,10 +269,7 @@ class NodeClient:
         self.lease = None
 
     def close(self) -> None:
-        try:
-            self.release()
-        finally:
-            self._close_connections()
+        self.release()
 
     def __enter__(self) -> NodeClient:
         return self

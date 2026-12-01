@@ -231,10 +231,11 @@ class NodeServer(ThreadingHTTPServer):
             self._connections.discard(request)
         super().close_request(request)
 
-    def server_close(self) -> None:
+    def interrupt_connections(self) -> None:
         with self._connection_lock:
             self._closing = True
             connections = tuple(self._connections)
+            self._connections.clear()
         for connection in connections:
             try:
                 connection.shutdown(socket.SHUT_RDWR)
@@ -246,6 +247,9 @@ class NodeServer(ThreadingHTTPServer):
                 descriptor = connection.detach()
                 if descriptor != -1:
                     socket.close(descriptor)
+
+    def server_close(self) -> None:
+        self.interrupt_connections()
         super().server_close()
 
     def handle_error(self, request: Any, client_address: Any) -> None:
@@ -361,7 +365,10 @@ def serve(config: NodeConfig, allow_motion: bool = False, out: Callable[[str], N
         pass
     finally:
         out("stopping")
-        server.server_close()
-        node.close()
+        server.interrupt_connections()
+        try:
+            node.close()  # start the park promptly, before joining any remaining RPC workers
+        finally:
+            server.server_close()
         server.audit(event="stop", detail=node.fault or "clean shutdown")
     return 0
