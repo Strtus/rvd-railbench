@@ -4,7 +4,7 @@
 namespace rvd {
 using pfcr::Vec3;
 struct FrameMap {
-  explicit FrameMap(const RailConfig& config) : c(config) { validate(c); }
+  explicit FrameMap(const RailConfig& config) : c(config) { validate_rail(c); }
   const RailConfig c;
   Vec3 rail_to_hill(const Vec3& rail) const {
     Vec3 h{};

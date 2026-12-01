@@ -2,14 +2,18 @@
 
 The run status displays signed **X / Y / Z velocity components**, with a shared `Velocity [m/s]`
 header. **Hill model** uses the controller's Hill-frame velocity. **Rail encoder** divides each
-physical rail-axis displacement by the elapsed encoder sample time, using the original node
-timestamps in `sensors.csv`. Signs are preserved; these rows do not display velocity magnitudes.
-**Encoder interval** shows the averaging interval. The sensor log is recorded even without mocap;
-when a controller axis is simulated, the encoder row still uses that axis's physical encoder.
-Missing, repeated or invalid samples show an unavailable value. If consecutive encoder frames
+node-reported axis displacement by the elapsed encoder sample time, using the original node
+timestamps in `sensors.csv`. **Encoder interval** shows the averaging interval.
+The sensor log is recorded even without mocap. A simulated node is labelled **Rail encoder (node sim)**.
+For a bridge-simulated axis with a real encoder, this row still uses the node reading.
+An axis without two valid adjacent readings shows a dash. If consecutive encoder frames
 share a timestamp and position, that measurement is kept until a later timestamp arrives.
 Simulator runs show `Rail encoder — (simulation)`. A finished run retains the last recorded samples, labelled
 `finished · last sample`; it does not report the rail's speed after recording ends.
+
+On the offline **Sensor & Telemetry** page, external runs show **Runtime rail feedback velocity XYZ**.
+This graph differences positions and timestamps from `trajectory.csv` and includes any simulated or
+fixed coordinates supplied to the runtime. The separate `sensors.csv` contains the original node readings.
 
 **Mocap raw rel.** divides each component of the change in `Target - Chaser` position by the camera
 source-time interval. The components use the original motion-capture axes and physical m/s;

@@ -95,6 +95,12 @@ the outcome if the client loses its connection.
 
 ## Inspect a run
 
+External controllers can select a positive `[controller] period_s`, for example
+`0.5` for two updates per second. The launcher advertises that period in the
+ready file. A node run checks the timing limits before arming. Measure the
+achieved sample intervals in the run record. The built-in PFCR policy runs at
+1 s. Use a simulator node to test [X or XY axis layouts](axis-sources.md).
+
 The [Experiment Manager](../README.md#experiment-records-and-replay) lists external sessions
 with built-in controller runs. `trajectory.csv` records measured positions,
 references, actual command positions and speeds in rail units, tracking error,

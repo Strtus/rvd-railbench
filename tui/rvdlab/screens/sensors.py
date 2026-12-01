@@ -130,10 +130,13 @@ class SensorsScreen(Page):
         }
         for key, label in SPARKS:
             if key == "speed":
-                frame = "Rail encoder" if external else "Hill"
+                frame = "Runtime rail feedback" if external else "Hill"
                 spark = self.query_one("#spark-speed", VelocitySparkline)
                 spark.set_velocity(velocity)
-                spark.tooltip = f"{frame} velocity X / Y / Z in m/s. Each row has its own scale."
+                source = ("Differences of enc_x/y/z over t_encoder in trajectory.csv. "
+                          "Feedback includes any simulated or fixed axes used in the run."
+                          if external else "Controller velocity in the Hill frame.")
+                spark.tooltip = f"{source} Each row has its own scale."
                 self.query_one("#label-speed", Static).update(f"{frame} velocity XYZ [m/s]")
                 continue
             values = data[key]

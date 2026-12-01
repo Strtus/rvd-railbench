@@ -197,6 +197,7 @@ class Node:
             "axes": {n: a.describe() for n, a in self.axes.items()},
             "lease_ttl_s": s.lease_ttl_s,
             "period_s": [s.min_period_s, s.max_period_s],
+            "poll_s": s.poll_s,
             "max_timeout_s": s.max_timeout_s,
             "setpoint_watchdog_deadline": True,
             "horizon_s": s.horizon_s,
