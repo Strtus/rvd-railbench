@@ -126,6 +126,8 @@ Run the Python suites separately: both use a top-level `conftest` module.
 ```sh
 python -m pytest -c node/pyproject.toml node/tests -q
 python -m pytest -c tui/pyproject.toml tui/tests -q
+python -m pytest examples/portability -q
+python -B -m unittest discover -s examples/measured-approach
 python tools/check_format.py --executable clang-format-18
 ```
 
@@ -134,6 +136,12 @@ bridge integration and replay. Node tests use simulated axes, fake registers,
 a Modbus PLC emulator and a local VRPN server. Interface tests exercise Textual
 screens and node runs; build the C++ executables first to include those runs.
 These suites use local test services, not lab equipment.
+
+For extended timing measurements, start the [rail node endurance workflow](../.github/workflows/rail-soak.yml) manually or run the following from a checkout. The default workflow runs for two wall-clock hours. Each cycle goes through the HTTP node and the loopback Modbus TCP emulator. The output directory contains individual cycles in `cycles.csv` and a `summary.json` with acknowledgment counts, missed slots and latency percentiles.
+
+```sh
+python -I tools/soak/run_stream.py --duration-s 7200 --period-s 0.2 --output soak-report
+```
 
 CI builds GCC/Linux and MSVC/Windows in Debug and Release, runs node tests on
 Python 3.10/3.13 on both systems, and runs the interface on Linux/Python 3.12.

@@ -9,7 +9,8 @@ a physical platform.
   [simulation settings](configuration.md#simulation-and-node-runs), or follow
   [Build from source](development.md#build-from-source) to use a source checkout.
 - **Connect Simulink.** Start with the [external control example](external-control.md), then use the same exchange with your own model.
-- **Connect a laboratory platform.** Read [safety and stop behavior](safety.md),
+- **Connect a laboratory platform.** [Choose a stage and run the portability examples](testbed-portability.md)
+  for independent, coordinated and mechanically coupled axes. Read [safety and stop behavior](safety.md),
   then follow [node setup](hardware-integration.md#set-up-a-node),
   [hardware profiles](hardware-integration.md#hardware-profile), and
   [control and operation](hardware-integration.md#control-and-operation).

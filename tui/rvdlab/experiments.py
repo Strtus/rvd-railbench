@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import EXTERNAL_CONTROLLER, read_snapshot
+from .node_evidence import check_profile, node_axis_execution
 from .project import Project, ProjectError
 from .run_manifest import seal_run
 
@@ -70,15 +71,27 @@ def _json(path: Path) -> dict:
 
 
 def _node_source(path: Path) -> str:
-    axes = _json(path / "rail_node.json").get("axis_provenance")
+    note = _json(path / "rail_node.json")
+    axes = note.get("axis_provenance")
     if not isinstance(axes, dict):
         return "bridge (axes unknown)"
+    backend, snapshot = note.get("node_backend"), note.get("node_profile")
+    status = check_profile(snapshot, note.get("node_profile_sha256"), backend)
+    if status != note.get("node_profile_status", status):
+        status = "invalid"
+    sources = note.get("axis_sources")
     kinds = set()
     for axis in ("x", "y", "z"):
         details = axes.get(axis)
         kind = details.get("execution") if isinstance(details, dict) else None
         if kind not in ("physical", "simulated", "fixed"):
             return "bridge (axes unknown)"
+        source = sources.get(axis) if isinstance(sources, dict) else None
+        if kind == "physical" or (isinstance(source, dict) and source.get("source") == "physical"):
+            expected = node_axis_execution(axis, backend, note.get("driver_id"), note.get("driver_claim"),
+                                           note.get("driver_evidence"), status, snapshot)
+            if kind != expected:
+                return "bridge (axes unknown)"
         kinds.add(kind)
     return f"{kinds.pop()} axes" if len(kinds) == 1 else "mixed axes"
 

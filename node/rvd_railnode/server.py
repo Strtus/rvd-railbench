@@ -232,14 +232,18 @@ def build(config: NodeConfig, allow_motion: bool = False) -> NodeServer:
     if config.tls_cert is None and not is_loopback(config.host):
         raise ValueError("a listener reachable from other computers requires tls_cert and tls_key")
     tls = tls_context(config.tls_cert, config.tls_key) if config.tls_cert and config.tls_key else None
-    backend = create_backend(profile, allow_motion or config.allow_motion)
     mocap = None
     if "mocap" in profile:
         from .mocap import MocapReceiver
 
         mocap = MocapReceiver(profile["mocap"])
-    node = Node(backend, settings, mocap=mocap, remote_reset=config.remote_reset)
-    server = NodeServer((config.host, config.port), node, users, config.audit, tls)
+    backend = create_backend(profile, allow_motion or config.allow_motion)
+    try:
+        node = Node(backend, settings, mocap=mocap, remote_reset=config.remote_reset, profile=profile)
+        server = NodeServer((config.host, config.port), node, users, config.audit, tls)
+    except Exception:
+        backend.close()
+        raise
     server.profile = profile
     return server
 
@@ -263,7 +267,7 @@ def _console_quick_edit_off() -> None:
 def serve(config: NodeConfig, allow_motion: bool = False, out: Callable[[str], None] = print) -> int:
     _console_quick_edit_off()
     server = build(config, allow_motion)
-    node, backend, profile = server.node, server.node.backend, server.profile
+    node, backend = server.node, server.node.backend
 
     def event(kind: str, detail: str) -> None:
         out(f"{time.strftime('%H:%M:%S')}  {kind:<9}{detail}")
@@ -271,11 +275,10 @@ def serve(config: NodeConfig, allow_motion: bool = False, out: Callable[[str], N
 
     node.on_event = event
     scheme = "https" if server.tls else "http"
-    where = profile["modbus"]["host"] if profile["driver"] == "modbus" else "simulated rail"
     motion = backend.allow_motion
     out(f"rail-node {__version__}  {scheme}://{url_host(config.address)}:{config.port}  "
         f"(listening on {config.host}:{config.port})")
-    out(f"backend   {backend.name} · {where} · {'MOTION ENABLED' if motion else 'read-only'}")
+    out(f"backend   {backend.name} · {node.command_model} · {'MOTION ENABLED' if motion else 'read-only'}")
     out(f"axes      {' '.join(n + ('' if a.motion else '(read)') for n, a in backend.axes.items())}")
     if node.mocap:
         out(f"mocap     vrpn://{node.mocap.host}:{node.mocap.port} · {' '.join(node.mocap.trackers)}")

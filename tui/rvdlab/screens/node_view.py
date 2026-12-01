@@ -53,8 +53,8 @@ def node_view(state: dict[str, Any], capabilities: dict[str, Any]) -> Group:
     facts = Table(box=None, show_header=False, pad_edge=False, padding=(0, 2, 0, 0))
     facts.add_column(style=DIM, no_wrap=True)
     facts.add_column()
-    facts.add_row("Node", f"{state['backend']} · " + ("hardware connected" if state["hardware_connected"]
-                                                      else "hardware NOT connected")
+    facts.add_row("Node", f"{state['backend']} · " + ("driver connected" if state["hardware_connected"]
+                                                      else "driver NOT connected")
                   + " · " + ("motion enabled" if state["motion_enabled"] else "read-only"))
     facts.add_row("State", f"{state['state']} ({state['reason']})")
     if state.get("fault"):

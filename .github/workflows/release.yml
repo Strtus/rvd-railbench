@@ -12,6 +12,7 @@ on:
       - "CMakeLists.txt"
       - "tui/runtime.json.in"
       - "examples/simulink/**"
+      - "examples/portability/**"
       - "tui/rvdlab/**"
       - "node/rvd_railnode/**"
   workflow_dispatch:
