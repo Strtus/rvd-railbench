@@ -52,9 +52,9 @@ def test_control_is_exclusive_and_needs_its_secret(make_node):
     with pytest.raises(Rejected, match="held by alice") as err:
         stream(node, user="bob")
     assert err.value.status == 409
-    with pytest.raises(Rejected):
+    with pytest.raises(Rejected, match="^a valid control lease is required$"):
         node.heartbeat("bob", {"lease_id": lease["lease_id"]})
-    with pytest.raises(Rejected):
+    with pytest.raises(Rejected, match="^a valid control lease is required$"):
         node.heartbeat("alice", {"lease_id": "wrong"})
     assert node.heartbeat("alice", {"lease_id": lease["lease_id"]})["ttl_s"] > 0
 
@@ -85,6 +85,8 @@ def test_stream_moves_with_per_axis_speeds_then_stops_when_setpoints_cease(make_
     wait_for(lambda: node.snapshot()["reason"] == "stream_timeout")
     state = node.snapshot()
     assert state["control"] is None and state["fault"] is None and not node.backend.active
+    with pytest.raises(Rejected, match="node reason stream_timeout"):
+        setpoint(node, lease, 2, {"x": 0.2}, 1.0)
 
 
 @pytest.mark.parametrize("change, message", [
@@ -110,10 +112,12 @@ def test_invalid_setpoints_are_rejected_before_any_command(make_node, change, me
 
 def test_lease_expires_without_heartbeats_and_motion_stops(make_node):
     node = make_node()
-    task(node, [{"position": {"x": 8.0}, "speed": 0.5}], axes=["x"])
+    lease = task(node, [{"position": {"x": 8.0}, "speed": 0.5}], axes=["x"])
     wait_for(lambda: node.snapshot()["reason"] == "lease_expired")
     state = node.snapshot()
     assert state["control"] is None and state["job"]["status"] == "stopped" and not node.backend.active
+    with pytest.raises(Rejected, match="node reason lease_expired"):
+        node.heartbeat("alice", {"lease_id": lease["lease_id"]})
 
 
 def test_task_never_commands_beyond_its_lead_and_completes(make_node):
