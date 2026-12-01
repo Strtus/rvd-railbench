@@ -121,8 +121,9 @@ def read_cache(path: Path) -> dict[str, str]:
     return out
 
 
-def find_build(root: Path) -> Build:
-    candidates = [Path(os.environ["RVD_BUILD_DIR"])] if os.environ.get("RVD_BUILD_DIR") else []
+def find_build(root: Path, *, use_env: bool = True) -> Build:
+    override = os.environ.get("RVD_BUILD_DIR") if use_env else None
+    candidates = [Path(override)] if override else []
     candidates += [root / name for name in BUILD_DIRS]
     for directory in candidates:
         rail_main = directory / f"rail_main{EXE}"
