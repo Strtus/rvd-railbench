@@ -21,6 +21,7 @@ class Experiment {
                      const Vec3& velocity_hill);
   void event(double time, const std::string& type, const std::string& reason);
   void finish(const std::string& outcome, const std::string& reason, int exit_code);
+  bool export_trajectory(const std::string& destination) const;
 
  private:
   std::filesystem::path directory_;

@@ -18,10 +18,10 @@ from textual.widgets import Button, Footer, Input, RichLog, Select, Sparkline, S
 
 from ..config import Vec3, envelope_violations, hill_to_rail, rail_to_hill, simulation_override
 from ..comparison import Comparison, coordinates
-from ..experiments import new_experiment_dir, read_experiment, simulation_command
+from ..experiments import new_experiment_dir, read_experiment, recorded_policy_directory, simulation_command
 from ..plot import FILTERED, HIGHLIGHT, NOMINAL, RAW, TRACE, PlotView, Trace, VelocitySparkline
 from ..project import ProjectError
-from ..remote import AXES, Bridge, connect, move, remote_override
+from ..remote import AXES, Bridge, connect, move, physical_axes, remote_override
 from ..telemetry import CsvTail, EncoderSpeed, MocapSpeed, Series, format_velocity, norm3, num, vec3
 from .base import DIM, Page
 from .node_view import ConfirmModal
@@ -372,12 +372,14 @@ class RendezvousScreen(Page):
         if violations:
             self.fail("start maps outside the rail envelope: " + "; ".join(violations))
             return
-        speed = {a: 0.5 * v for a, v in zip(AXES, rail.velocity_m_s)}
-        text = (f"Move the REAL RAIL to the start Hill ({start[0]:g}, {start[1]:g}, {start[2]:g}) m,\n"
-                f"rail ({goal[0]:.4f}, {goal[1]:.4f}, {goal[2]:.4f}) m, at half the rail speed limits.\n\n"
+        real = physical_axes(self.simulated_axes())
+        targets = {a: value for a, value in zip(AXES, goal) if a in real}
+        speed = {a: 0.5 * v for a, v in zip(AXES, rail.velocity_m_s) if a in real}
+        coordinates = ", ".join(f"{a}={v:.4f} m" for a, v in targets.items())
+        text = (f"Move the real rail axes to {coordinates} at half their speed limits.\n\n"
                 "Watch the rail and keep the emergency stop within reach. F9 stops it.")
         self.app.push_screen(ConfirmModal("Move to start", text, "Move"),
-                             lambda ok: self.move_to_start(dict(zip(AXES, goal)), speed) if ok else None)
+                             lambda ok: self.move_to_start(targets, speed) if ok else None)
 
     @work(thread=True, exclusive=True, group="node-move")
     def move_to_start(self, goal: dict[str, float], speed: dict[str, float]) -> None:
@@ -514,12 +516,12 @@ class RendezvousScreen(Page):
         self.set_controls(False)
         self.render_status()
         self.notify(" ".join(self.outcome).strip(), title="Run finished")
-        if self.series.x and (directory / "configuration.ini").is_file():
+        if self.series.x and record is not None and not record.external_reference:
             self.comparison_busy = True
-            self.prepare_comparison(directory, self.project.policy.directory)
+            self.prepare_comparison(directory)
 
     @work(exclusive=True, group="comparison")
-    async def prepare_comparison(self, directory: Path, model: Path) -> None:
+    async def prepare_comparison(self, directory: Path) -> None:
         process = None
         status = self.query_one("#comparison-status", Static)
         status.update("Computing offline comparison ...")
@@ -527,6 +529,7 @@ class RendezvousScreen(Page):
             replay = self.project.build.rail_replay
             if replay is None:
                 raise RuntimeError("rail_replay is not built")
+            model = recorded_policy_directory(self.project.root, directory)
             parent = directory.parent / "comparisons"
             parent.mkdir(exist_ok=True)
             output = parent / directory.name
