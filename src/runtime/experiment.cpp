@@ -53,6 +53,24 @@ std::ofstream open(const std::filesystem::path& path) {
   out << std::setprecision(17);
   return out;
 }
+void write_external_identity(std::ostream& out, const Options& o) {
+  if (!o.external_version && !o.external_controller_file && !o.external_parameters_file) return;
+  out << ",\n  \"external_controller\": {";
+  const char* separator = "";
+  if (o.external_version) {
+    out << "\"version\": " << quote(*o.external_version);
+    separator = ", ";
+  }
+  auto write_file = [&](const char* field, const std::optional<FileFingerprint>& file) {
+    if (!file) return;
+    out << separator << quote(field) << ": {\"sha256\": " << quote(file->sha256)
+        << ", \"bytes\": " << file->bytes << '}';
+    separator = ", ";
+  };
+  write_file("artifact", o.external_controller_file);
+  write_file("parameters", o.external_parameters_file);
+  out << '}';
+}
 }  // namespace
 Experiment::Experiment(const Options& o) : external_(o.external_port > 0), bridge_(o.bridge_port > 0) {
   const char* writer = std::getenv("RVDLAB_NODE_ARCHIVE_WRITER");
@@ -89,6 +107,7 @@ Experiment::Experiment(const Options& o) : external_(o.external_port > 0), bridg
            << quote(launcher_manifest_ ? "launcher" : "runtime");
   if (external_) {
     metadata << ",\n  \"backend\": \"external\",\n  \"external_name\": " << quote(o.external_name);
+    write_external_identity(metadata, o);
   } else {
     const auto& model = model_of(o.rail);
     metadata << ",\n  \"model_id\": " << quote(model.id)

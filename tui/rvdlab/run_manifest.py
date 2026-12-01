@@ -12,6 +12,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .external_identity import fingerprint_file
+
 MANIFEST = "run_manifest.json"
 CHECKSUMS = "checksums.sha256"
 CORE = {"configuration.ini", "metadata.json", "controller.csv", "events.jsonl", "summary.json"}
@@ -92,10 +94,38 @@ def _manifest_files(directory: Path, metadata: dict) -> set[str]:
     return files
 
 
-def verify_run(directory: Path) -> Verification:
+def _verify_controller_identity(metadata: dict, controller_file: Path | None = None,
+                                parameters_file: Path | None = None) -> None:
+    identity = metadata.get("external_controller", {})
+    if "external_controller" in metadata:
+        if (metadata.get("controller") != "external-reference" or not isinstance(identity, dict)
+                or not identity or set(identity) - {"version", "artifact", "parameters"}):
+            raise ValueError("invalid external_controller in metadata.json")
+        if "version" in identity:
+            version = identity["version"]
+            if (not isinstance(version, str) or not 1 <= len(version.encode("utf-8")) <= 80
+                    or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in version)):
+                raise ValueError("invalid external controller version in metadata.json")
+    for role, candidate in (("artifact", controller_file), ("parameters", parameters_file)):
+        if role not in identity:
+            if candidate is not None:
+                raise ValueError(f"no recorded external controller {role} fingerprint")
+            continue
+        item = identity[role]
+        if (not isinstance(item, dict) or set(item) != {"sha256", "bytes"}
+                or not isinstance(item["sha256"], str) or not DIGEST.fullmatch(item["sha256"])
+                or type(item["bytes"]) is not int or not 0 <= item["bytes"] < 2**64):
+            raise ValueError(f"invalid external controller {role} fingerprint in metadata.json")
+        if candidate is not None and fingerprint_file(candidate) != (item["sha256"], item["bytes"]):
+            raise ValueError(f"external controller {role} fingerprint mismatch")
+
+
+def verify_run(directory: Path, *, controller_file: Path | None = None,
+               parameters_file: Path | None = None) -> Verification:
     """Check file integrity without starting the runtime, replaying a controller, or contacting a node."""
     core = _runtime_files(directory)
     metadata = _json(directory, "metadata.json")
+    _verify_controller_identity(metadata, controller_file, parameters_file)
     if not os.path.lexists(directory / MANIFEST):
         if "run_manifest_required" in metadata or "run_manifest_writer" in metadata:
             raise ValueError(f"run is unsealed: missing {MANIFEST}")
@@ -138,6 +168,7 @@ def seal_run(directory: Path, *, source: str, provenance: dict | None = None) ->
     metadata = _json(directory, "metadata.json")
     if _source(metadata) != source or metadata["run_manifest_writer"] != "launcher":
         raise ValueError("run source or writer differs from the launcher")
+    _verify_controller_identity(metadata)
     if provenance is not None and (not isinstance(provenance, dict) or source != "node-bridge"):
         raise ValueError("node provenance requires a node-bridge run")
     node = directory / "rail_node.json"
@@ -158,9 +189,13 @@ def seal_run(directory: Path, *, source: str, provenance: dict | None = None) ->
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="rvdlab verify", description="Verify recorded file hashes offline.")
     parser.add_argument("directory", metavar="RUN_DIR", type=Path)
+    parser.add_argument("--controller-file", metavar="FILE", type=Path,
+                        help="compare a controller script or model with the recorded SHA-256 and size")
+    parser.add_argument("--parameters-file", metavar="FILE", type=Path,
+                        help="compare a parameters file with the recorded SHA-256 and size")
     args = parser.parse_args(argv)
     try:
-        result = verify_run(args.directory)
+        result = verify_run(args.directory, controller_file=args.controller_file, parameters_file=args.parameters_file)
     except (ValueError, OSError) as exc:
         print(f"Verification failed: {exc}", file=sys.stderr)
         return 1
@@ -168,4 +203,8 @@ def main(argv: list[str]) -> int:
         print(f"Legacy (limited): verified {result.file_count} runtime files. Node and sensor provenance unknown.")
     else:
         print(f"Sealed: verified {result.file_count} files. Source: {result.source}.")
+    if args.controller_file is not None:
+        print("Controller file matches the recorded SHA-256 and size.")
+    if args.parameters_file is not None:
+        print("Parameters file matches the recorded SHA-256 and size.")
     return 0

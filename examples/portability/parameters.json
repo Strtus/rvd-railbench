@@ -1,0 +1,6 @@
+{
+  "period_s": 0.5,
+  "ramp_steps": 4,
+  "settling_steps": 2,
+  "speed_m_s": 0.02
+}

@@ -6,35 +6,34 @@ import json
 import math
 from pathlib import Path
 import secrets
-import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
 import time
 
+from rvd_railnode.backend import create
 from rvd_railnode.node import Node, Settings
-from rvd_railnode.profile import validate
 from rvd_railnode.server import NodeServer, UserStore
-from rvd_railnode.sim import SimBackend
+from rvdlab.external_client import run_controller
 
+import controller
 from score_approach import read_rows, score
 
 
 EXAMPLES = Path(__file__).resolve().parent
-PERIOD = 0.5
-RAMP = 4
-STEPS = RAMP + 2  # Two settling ticks at the destination.
 POSITION_TOLERANCE_M = 0.001
 TRACKING_TOLERANCE_M = 0.002
+SIMULATORS = {"independent": "simulator", "coordinated": "coordinated-simulator", "corexy": "corexy-simulator"}
 
 
 @contextmanager
-def local_node(layout, temporary):
-    profile = validate(json.loads((EXAMPLES / f"{layout}-node.json").read_text(encoding="utf-8")))
-    if profile["driver"] != "simulator":
-        raise ValueError("the approach example requires a simulator profile")
-    node = Node(SimBackend(profile, allow_motion=True), Settings.from_profile(profile))
+def local_node(layout, architecture, temporary):
+    filename = f"{layout}-node.json" if architecture == "independent" else f"{layout}-{architecture}-node.json"
+    profile = json.loads((EXAMPLES / filename).read_text(encoding="utf-8"))
+    if profile["driver"] != SIMULATORS[architecture]:
+        raise ValueError(f"this example requires the {SIMULATORS[architecture]} simulator")
+    node = Node(create(profile, allow_motion=True), Settings.from_profile(profile))
     token = secrets.token_hex(32)
     users = temporary / "users.json"
     users.write_text(json.dumps({"researcher": token}), encoding="utf-8")
@@ -53,30 +52,22 @@ def local_node(layout, temporary):
             node.close()
 
 
-def control(endpoint, axes):
-    with socket.create_connection(("127.0.0.1", endpoint["port"]), timeout=10) as peer:
-        with peer.makefile("rwb", buffering=0) as stream:
-            stream.write(f"HELLO {endpoint['token']}\n".encode("ascii"))
-            for step in range(STEPS):
-                fields = stream.readline().decode("ascii").split()
-                if len(fields) != 7 or fields[:2] != ["STATE", str(step)]:
-                    raise ValueError(f"expected observation {step}, received {fields}")
-                measured = tuple(float(v) for v in fields[4:])
-                if step == 0:
-                    start = measured
-                remaining = max(0, RAMP - step - 1) / RAMP
-                reference = [start[i] * remaining if a in axes else measured[i] for i, a in enumerate("xyz")]
-                # Set the direction and leave time for the simulator's bounded acceleration.
-                velocities = [math.copysign(0.02, r - m) if abs(r - m) > 1e-10 else 0.0
-                              for r, m in zip(reference, measured)]
-                values = " ".join(f"{v:.12g}" for v in (*reference, *velocities))
-                stream.write(f"REF {step} {values}\n".encode("ascii"))
-            end = stream.readline().decode("ascii").strip()
-            if end != "END COMPLETE MAX_STEPS":
-                raise ValueError(f"external runtime ended with {end!r}")
-
-
-def run(layout, output):
+def run(layout, output, architecture="independent"):
+    if layout not in ("x", "xy") or architecture not in SIMULATORS:
+        raise ValueError("unknown layout or motion architecture")
+    if layout == "x" and architecture != "independent":
+        raise ValueError("the coordinated and CoreXY simulators require the XY layout")
+    parameter_file = EXAMPLES / "parameters.json"
+    parameters = json.loads(parameter_file.read_text(encoding="utf-8"))
+    for key, minimum in (("ramp_steps", 1), ("settling_steps", 0)):
+        if type(parameters[key]) is not int or parameters[key] < minimum:
+            raise ValueError(f"{key} must be an integer of at least {minimum}")
+    for key in ("period_s", "speed_m_s"):
+        value = parameters[key]
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{key} must be a finite positive number")
+    steps = parameters["ramp_steps"] + parameters["settling_steps"]
+    law = controller.ApproachController(layout, parameters)
     # The Hill origin is the endpoint. Start the node 12 mm in X and (for XY) 6 mm in Y away.
     target = (17.988, 0.024 if layout == "xy" else 0.03, -0.02)
     with TemporaryDirectory(prefix="rvdlab-approach-") as tmp:
@@ -84,16 +75,18 @@ def run(layout, output):
         extra = temporary / "approach.ini"
         extra.write_text(
             "[mapping]\nscale = 1,1,1\ntarget_m = " + ",".join(map(str, target)) +
-            f"\n[controller]\nperiod_s = {PERIOD}\n[simulation]\nstart_hill_m = 0.012,"
+            f"\n[controller]\nperiod_s = {parameters['period_s']}\n[simulation]\nstart_hill_m = 0.012,"
             + ("0.006" if layout == "xy" else "0") + ",0\n", encoding="utf-8")
         ready = temporary / "ready.json"
-        with local_node(layout, temporary) as connection:
+        with local_node(layout, architecture, temporary) as connection:
             cmd = [sys.executable, "-m", "rvdlab", "external",
                    "--config", str(EXAMPLES / f"{layout}.ini"), "--config", str(extra),
                    "--axis-sources", str(EXAMPLES / f"{layout}.axes.json"), "--node", str(connection),
                    "--name", f"loopback-{layout}-approach", "--ready-file", str(ready),
+                   "--controller-version", controller.VERSION, "--controller-file", str(EXAMPLES / "controller.py"),
+                   "--parameters-file", str(parameter_file),
                    "--profiles", str(temporary / "profiles"), "--experiments", str(output.resolve()),
-                   "--max-steps", str(STEPS)]
+                   "--max-steps", str(steps)]
             with subprocess.Popen(cmd) as process:
                 try:
                     deadline = time.monotonic() + 15
@@ -102,7 +95,9 @@ def run(layout, output):
                             raise RuntimeError("external session did not start")
                         time.sleep(0.02)
                     endpoint = json.loads(ready.read_text(encoding="utf-8"))
-                    control(endpoint, layout)
+                    outcome, reason = run_controller(ready, law)
+                    if (outcome, reason) != ("COMPLETE", "MAX_STEPS"):
+                        raise RuntimeError(f"external runtime ended with {outcome} {reason}")
                     if process.wait(timeout=10) != 0:
                         raise RuntimeError("external runtime failed")
                 finally:
@@ -111,15 +106,17 @@ def run(layout, output):
                         process.wait(timeout=10)
     directory = Path(endpoint["experiment_dir"])
     result = score(directory)
+    result["architecture"] = architecture
     final_frame = read_rows(directory / "trajectory.csv")[-1]["frame_id"]
     last = next((row for row in read_rows(directory / "sensors.csv") if row["frame_id"] == final_frame), None)
     if last is None:
         raise ValueError(f"missing final encoder measurement for frame {final_frame}")
     result["final_error_m"] = {a: float(last[f"enc_{a}"]) - target["xyz".index(a)] for a in layout}
     result["passed"] = (
-        result["controller_outcome"] == "COMPLETE" and result["node_backend"] == "simulator"
-        and result["axes_scored"] == list(layout) and result["matched_observations"] == STEPS + 1
-        and result["tracking_pairs"] == result["acknowledged_commands"] == STEPS
+        result["controller_outcome"] == "COMPLETE" and result["node_backend"] == SIMULATORS[architecture]
+        and all(result["axis_evidence"][a] == "simulated" for a in layout)
+        and result["axes_scored"] == list(layout) and result["matched_observations"] == steps + 1
+        and result["tracking_pairs"] == result["acknowledged_commands"] == steps
         and result["last_observed_distance_m"] <= POSITION_TOLERANCE_M
         and result["next_tick_tracking_rms_m"] <= TRACKING_TOLERANCE_M
         and result["net_approach_m"] >= 0.011
@@ -128,7 +125,7 @@ def run(layout, output):
     report.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     rms = result["next_tick_tracking_rms_m"]
     tracking = f"{1000 * rms:.3f} mm" if rms is not None else "unavailable"
-    print(f"{layout.upper()} {'PASS' if result['passed'] else 'FAIL'} | "
+    print(f"{layout.upper()} {architecture} {'PASS' if result['passed'] else 'FAIL'} | "
           f"end error {1000 * result['last_observed_distance_m']:.3f} mm | "
           f"tracking RMS {tracking} | {report}")
     return result["passed"]
@@ -137,6 +134,9 @@ def run(layout, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--layout", choices=("x", "xy"), default="xy")
+    parser.add_argument("--architecture", choices=SIMULATORS, default="independent")
     parser.add_argument("--output", type=Path, default=Path("out/approaches"))
     args = parser.parse_args()
-    sys.exit(0 if run(args.layout, args.output) else 1)
+    if args.layout == "x" and args.architecture != "independent":
+        parser.error("--architecture coordinated or corexy requires --layout xy")
+    sys.exit(0 if run(args.layout, args.output, args.architecture) else 1)

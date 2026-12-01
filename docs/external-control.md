@@ -52,6 +52,26 @@ rail travel, speed and acceleration limits and the Hill mapping. The optional
 `--experiments` flag sets the directory where runs are saved. The `--name` value is
 stored in the record so different Simulink models can be identified later.
 
+To identify the controller used for a session, add any of the following options
+to `rvdlab external`.
+
+| Option | Record |
+| --- | --- |
+| `--controller-version VERSION` | A release, commit ID, or other revision label supplied by the operator. |
+| `--controller-file FILE` | The SHA-256 digest and byte count of the model, script, or executable. |
+| `--parameters-file FILE` | The SHA-256 digest and byte count of the exact parameter file. |
+
+The launcher reads the selected files before opening the session. Choose the
+same files your controller will load. The sealed `metadata.json` stores the
+provided fields under `external_controller`; filenames, paths and file contents
+are omitted. A digest identifies those bytes. For an experiment with imported
+modules, record the version of the complete implementation as well.
+
+Compare a local copy to a recorded run with
+`rvdlab verify RUN_DIR --controller-file controller.py --parameters-file parameters.json`.
+Each file comparison is optional. Ordinary `rvdlab verify RUN_DIR` also works for
+experiments recorded before these identity fields were available.
+
 For hardware commissioning, see [hardware integration](hardware-integration.md)
 and [stop behavior](safety.md). The node acquires exclusive control of the configured physical axes after
 the external client authenticates. The runtime checks travel, commanded speed and

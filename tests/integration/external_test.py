@@ -13,7 +13,7 @@ import time
 
 
 def run_case(rail, root, directory, replies, max_steps=2, disconnect=False, *, extra_config=None,
-             log=None, export_failed=False):
+             log=None, export_failed=False, identification=()):
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(8)
         command = [
@@ -21,6 +21,7 @@ def run_case(rail, root, directory, replies, max_steps=2, disconnect=False, *, e
             "--external-port", str(listener.getsockname()[1]), "--external-name", "test-controller",
             "--max-steps", str(max_steps), "--experiment-dir", str(directory),
         ]
+        command.extend(identification)
         if extra_config is not None:
             command.extend(["--config", str(extra_config)])
         if log is not None:
@@ -80,6 +81,7 @@ def main(rail, replay, root):
             rail, root, success, ["REF 0 0.45 -0.15 0 -0.10 0 0", "REF 1 0.40 -0.15 0 -0.10 0 0"]
         )
         assert_outcome(summary, "COMPLETE", "MAX_STEPS")
+        assert "external_controller" not in json.loads((success / "metadata.json").read_text(encoding="utf-8"))
         assert summary["controller_steps"] == 2, summary
         assert abs(states[0][0] - 0.5) < 1e-6 and abs(states[1][0] - 0.45) < 0.004, states
         with (success / "trajectory.csv").open(newline="", encoding="utf-8") as stream:
@@ -119,9 +121,28 @@ def main(rail, replay, root):
                                  log=scratch / "missing" / "copy.csv", export_failed=True)
         assert_outcome(summary, "STOPPED", "CLIENT_STOP")
 
-        _, summary, _ = run_case(rail, root, scratch / "stop", ["STOP 0"])
+        controller_digest = "ab" * 32
+        parameters_digest = "07" * 32
+        identification = ["--external-version", '试验/"α" 1.0', "--external-controller-fingerprint",
+                          controller_digest + ":18446744073709551615", "--external-parameters-fingerprint",
+                          parameters_digest + ":0"]
+        _, summary, _ = run_case(rail, root, scratch / "stop", ["STOP 0"], identification=identification)
+        identity = json.loads((scratch / "stop/metadata.json").read_text(encoding="utf-8"))["external_controller"]
+        assert identity == {"version": '试验/"α" 1.0', "artifact": {"sha256": controller_digest, "bytes": 2**64 - 1},
+                            "parameters": {"sha256": parameters_digest, "bytes": 0}}, identity
         assert_outcome(summary, "STOPPED", "CLIENT_STOP")
         assert summary["controller_steps"] == 0
+        invalid = [identification]  # Provenance without --external-port.
+        for version in ("", "a\nb", "试" * 27):
+            invalid.append(["--external-port", "1", "--external-version", version])
+        for value in ("xyz:12", "A" * 64 + ":1", controller_digest + ":-1", controller_digest + ":1x",
+                      controller_digest + ":18446744073709551616"):
+            invalid.append(["--external-port", "1", "--external-controller-fingerprint", value])
+        for args in invalid:
+            bad = scratch / "invalid-identity"
+            result = subprocess.run([str(rail), *args, "--experiment-dir", str(bad)], cwd=root,
+                                    capture_output=True, text=True, timeout=8)
+            assert result.returncode == 2 and not bad.exists(), (args, result)
         _, summary, _ = run_case(rail, root, scratch / "protocol", ["REF 1 0.45 -0.15 0 -0.10 0 0"])
         assert_outcome(summary, "FAULT", "EXTERNAL_PROTOCOL")
         _, summary, _ = run_case(rail, root, scratch / "nonfinite", ["REF 0 0.45 -0.15 0 nan 0 0"])

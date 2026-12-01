@@ -62,7 +62,7 @@ add_library(rvd_runtime
 )
 add_library(rvd::runtime ALIAS rvd_runtime)
 if(WIN32)
-  target_link_libraries(rvd_runtime PRIVATE ws2_32)
+  target_link_libraries(rvd_runtime PRIVATE ws2_32 shell32)
 endif()
 find_package(Git QUIET)
 set(RVD_GIT_COMMIT "unknown")
@@ -110,6 +110,21 @@ if(SKBUILD)
     examples/simulink/RvdLabExternalIO.m
     examples/simulink/RvdLabHillDynamics.m
     DESTINATION examples/simulink)
+  install(FILES
+    examples/portability/README.md
+    examples/portability/run_approach.py
+    examples/portability/controller.py
+    examples/portability/parameters.json
+    examples/portability/score_approach.py
+    examples/portability/x.ini
+    examples/portability/x.axes.json
+    examples/portability/x-node.json
+    examples/portability/xy.ini
+    examples/portability/xy.axes.json
+    examples/portability/xy-node.json
+    examples/portability/xy-coordinated-node.json
+    examples/portability/xy-corexy-node.json
+    DESTINATION examples/portability)
   if(RVD_SIMULATION_ONLY)
     set(RVD_RUNTIME_SIMULATION_ONLY true)
   else()
