@@ -21,6 +21,14 @@ A physical experiment involves more than computing the next control input. Measu
 
 The source is maintained in **RVD-RailBench** (`rvd-railbench`). The included PFCR controller provides a reference integration; the runtime and device interfaces are structured so that controller development and hardware adaptation can be carried out separately.
 
+## Rail testbed design
+
+Fusion 360 renderings of the 13 m dual-stage testbed design for spacecraft rendezvous and docking.
+
+![Oblique view of two Y–Z stages on a shared X rail](https://raw.githubusercontent.com/Strtus/rvd-railbench/main/docs/images/rail-testbed-dual-stage.webp)
+
+![Top view of the rendezvous area with the two tool plates facing each other](https://raw.githubusercontent.com/Strtus/rvd-railbench/main/docs/images/rail-testbed-approach-plan.webp)
+
 ## What you can do
 
 - **Develop without a rig.** Run local simulations with ideal, bounded-motion, or PLC-style plant models, configurable noise and delay, and fault injection.
